@@ -27,4 +27,6 @@ Nội dung bài giảng do người có vai trò `content_manager` hoặc `admin
 2. Bản nháp được tách thành bài giảng Markdown và tối đa 10 câu trắc nghiệm. Người soạn sửa nội dung, đáp án và giải thích.
 3. **Công bố** để người học thấy; **Gỡ công bố và lưu nháp** để ẩn lại. Nguồn trích dẫn chỉ được trỏ tới tài liệu đã công bố.
 
+Nội dung soạn sẵn nằm trong [`content/course`](../content/course), mỗi bài một file `<mã bài>.md` cùng định dạng với bản nháp AI (bài giảng, rồi mục `## Câu hỏi kiểm tra`). Kiểm tra bằng `node scripts/publish-course-content.mjs --dry-run`; công bố bằng cùng lệnh không có `--dry-run` (thêm `--draft` để chỉ lưu nháp), cần `SUPABASE_URL` và `SUPABASE_SERVICE_ROLE_KEY` trong biến môi trường. Lệnh ghi đè bài cùng mã, kể cả bản đã sửa trên `/admin/course`.
+
 Người học không đọc được đáp án: RPC `app_course_lesson` bỏ đáp án, còn `app_submit_lesson_quiz` chấm và ghi tiến độ vào `course_progress` (RLS chỉ cho đọc tiến độ của chính mình, không ghi trực tiếp). Cần áp dụng migration `202611280001_course_lessons.sql`.
