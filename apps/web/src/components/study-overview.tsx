@@ -20,7 +20,10 @@ const subjectOptions = [
 ];
 
 export function StudyOverview({ username, documents, conversations, streak, streakError, loading, unavailable,
-  onNewConversation, onLibrary, onPersonalLibrary, onHistory, onPlans, onConversation }: {
+  onNewConversation, onLibrary, onPersonalLibrary, onHistory, onPlans, onConversation, dueCards = null, onReview }: {
+  /** Study cards due today across self-study plans; null while unknown. */
+  dueCards?: number | null;
+  onReview?: () => void;
   username: string;
   documents: StudyDocument[];
   conversations: Conversation[];
@@ -74,6 +77,11 @@ export function StudyOverview({ username, documents, conversations, streak, stre
             <button className={styles.metric} onClick={onPersonalLibrary}>
               <span>Tài liệu cá nhân sẵn sàng</span><strong>{count(ready)}</strong>
             </button>
+            {dueCards !== null && onReview && <button className={`${styles.metric} ${styles.reviewMetric}`}
+              data-due={dueCards > 0} onClick={dueCards > 0 ? onReview : onPlans}>
+              <span>{dueCards > 0 ? "Thẻ cần ôn hôm nay" : "Không có thẻ đến hạn hôm nay"}</span>
+              <strong>{dueCards > 0 ? `Ôn ${formatNumber.format(dueCards)} thẻ` : "Mở tự học"}</strong>
+            </button>}
           </div>
 
           <div className={styles.resources}>

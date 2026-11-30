@@ -3,6 +3,7 @@ import { z } from "zod";
 import { groupReactionOptions } from "@/core/group-reactions";
 import { learningPlanSchema } from "@/core/learning-plan";
 import { lessonIdSchema, lessonSaveSchema, quizSubmitSchema } from "@/core/course";
+import { addCardsSchema, CARD_COLUMNS, editCardSchema, MAX_CARDS_PER_PLAN, reviewSchema, studyToday } from "@/core/study-cards";
 import { sessionClient, storageAdmin } from "@/core/supabase-server";
 import {
   createR2SignedDownloadUrl,
@@ -52,7 +53,8 @@ const failures: Record<string, [number, string]> = {
   INVALID_USERNAME: [400, USERNAME_HELP],
   USERNAME_TAKEN: [409, "Username này đã được sử dụng. Hãy chọn tên khác."],
   INVALID_GROUP_IMAGE: [400, "Ảnh phải là PNG, JPEG hoặc WebP và không vượt quá 512 KB."],
-  QUIZ_REQUIRED: [409, "Bài học này có bài kiểm tra. Hãy làm bài kiểm tra để hoàn thành."],
+  CARD_LIMIT: [409, "Đã đạt giới hạn thẻ (500 thẻ mỗi kế hoạch, 5.000 thẻ mỗi tài khoản)."],
+  QUIZ_REQUIRED: [409,"Bài học này có bài kiểm tra. Hãy làm bài kiểm tra để hoàn thành."],
   NO_QUIZ: [409, "Bài học này chưa có câu hỏi kiểm tra."],
   INVALID_SOURCES: [400, "Nguồn trích dẫn phải là tài liệu đã công bố trong kho chung."],
   EMPTY_LESSON: [400, "Bài giảng trống không thể công bố."],
@@ -100,12 +102,13 @@ const emptyBodySchema = z.object({}).strict();
 // A reviewed lecture (up to 40,000 characters of Vietnamese Markdown) plus quiz and sources.
 const LESSON_JSON_BYTES = 200_000;
 
-function checkCourse(error: { code?: string; message: string } | null) {
+function checkCourse(error: { code?: string; message: string } | null, feature = "Lộ trình học") {
   if (error && ["PGRST202", "PGRST205", "42P01", "42883"].includes(error.code || "")) {
-    throw new ApiError(503, "Lộ trình học chưa sẵn sàng. Vui lòng liên hệ quản trị viên.");
+    throw new ApiError(503, `${feature} chưa sẵn sàng. Vui lòng liên hệ quản trị viên.`);
   }
   check(error);
 }
+const checkCards = (error: { code?: string; message: string } | null) => checkCourse(error, "Thẻ ghi nhớ");
 
 function checkCommunity(error: { code?: string; message: string } | null) {
   if (error && ["PGRST202", "PGRST205", "42P01", "42883", "42703"].includes(error.code || "")) {
@@ -235,6 +238,55 @@ async function handle(request: NextRequest) {
         check(result.error);
         if (!result.data) throw new ApiError(409, "Kế hoạch đã thay đổi. Hãy tải lại trước khi lưu.");
         return json(result.data, revision === null ? 201 : 200);
+      }
+    }
+    if (resource === "cards") {
+      const plan = request.nextUrl.searchParams.get("plan");
+      if (method === "GET" && parts.length === 1) {
+        const { data, error } = await db.from("study_cards").select(CARD_COLUMNS)
+          .eq("user_id", user.id).eq("plan_id", uuid.parse(plan)).order("created_at").limit(MAX_CARDS_PER_PLAN);
+        checkCards(error);
+        return json(data ?? []);
+      }
+      if (method === "GET" && rawId === "due" && parts.length === 2) {
+        let query = db.from("study_cards").select(CARD_COLUMNS)
+          .eq("user_id", user.id).lte("due_on", studyToday());
+        if (plan) query = query.eq("plan_id", uuid.parse(plan));
+        const { data, error } = await query.order("due_on").order("box").limit(200);
+        checkCards(error);
+        return json(data ?? []);
+      }
+      if (method === "GET" && rawId === "summary" && parts.length === 2) {
+        const { data, error } = await db.rpc("app_card_summary");
+        checkCards(error);
+        return json(data);
+      }
+      if (method === "POST" && parts.length === 1) {
+        const value = addCardsSchema.parse(await body());
+        const { data, error } = await db.rpc("app_add_cards", { p_plan: value.plan, p_cards: value.cards });
+        checkCards(error);
+        return json({ added: data }, 201);
+      }
+      if (rawId && parts.length === 3 && action === "review" && method === "POST") {
+        const { grade } = reviewSchema.parse(await body());
+        const { data, error } = await db.rpc("app_review_card", { p_card: uuid.parse(rawId), p_grade: grade });
+        checkCards(error);
+        return json(data);
+      }
+      if (rawId && parts.length === 2 && method === "POST") {
+        const value = editCardSchema.parse(await body());
+        const { data, error } = await db.from("study_cards").update(value)
+          .eq("id", uuid.parse(rawId)).eq("user_id", user.id).select(CARD_COLUMNS).maybeSingle();
+        checkCards(error);
+        if (!data) throw new ApiError(404, "Không tìm thấy thẻ.");
+        return json(data);
+      }
+      if (rawId && parts.length === 2 && method === "DELETE") {
+        const { data, error } = await db.from("study_cards").delete()
+          .eq("id", uuid.parse(rawId)).eq("user_id", user.id).select("id").maybeSingle();
+        checkCards(error);
+        if (!data) throw new ApiError(404, "Không tìm thấy thẻ.");
+        return json({ deleted: true });
       }
     }
     if (resource === "course") {

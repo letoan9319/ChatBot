@@ -152,6 +152,20 @@
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .legacy { margin: 16px 0; }
+.dueBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--green-strong-line);
+  border-radius: 16px;
+  background: var(--primary-soft);
+}
+.dueBanner h2 { margin: 0; font-size: 1.05rem; font-weight: 750; color: var(--primary-ink); }
+.dueBanner p { margin: 2px 0 0; color: var(--primary-ink); }
 .plans .danger { margin-left: auto; border-color: var(--danger-line); color: var(--danger-ink); }
 .plans .danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
 

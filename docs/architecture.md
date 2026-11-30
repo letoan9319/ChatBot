@@ -39,6 +39,8 @@ Tất cả các endpoint dưới đây yêu cầu đăng nhập. Body JSON, tố
 | GET `/api/sources/:id` | `{available,content,url,...metadata}`; PDF URL có hiệu lực 120 giây |
 | GET, POST `/api/learning-plans` | Đọc, tạo hoặc cập nhật kế hoạch của tài khoản, có kiểm tra revision |
 | DELETE `/api/learning-plans/:id` | Xóa kế hoạch thuộc tài khoản hiện tại |
+| GET `/api/cards?plan=`, `/api/cards/due`, `/api/cards/summary` | Thẻ của một kế hoạch, thẻ đến hạn hôm nay và số liệu theo kế hoạch |
+| POST `/api/cards`, POST/DELETE `/api/cards/:id`, POST `/api/cards/:id/review` | Thêm thẻ theo lô, sửa hoặc xóa thẻ, ghi kết quả ôn theo lịch Leitner |
 | GET `/api/course?subject=` | Danh sách bài đã công bố và tiến độ của người học trong môn |
 | GET `/api/course/lessons/:lessonId` | Bài giảng đã công bố, câu hỏi không kèm đáp án |
 | POST `/api/course/lessons/:lessonId/submit`, `/complete` | Chấm bài kiểm tra ở máy chủ hoặc hoàn thành bài chưa có câu hỏi |

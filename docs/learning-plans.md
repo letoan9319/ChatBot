@@ -17,6 +17,16 @@ Mở **Kế hoạch** trong góc học tập, chọn phương thức rồi bấm
 
 Cần áp dụng migration `202611120001_learning_plans.sql` và `202611270001_learning_plans_delete.sql` vào đúng Supabase project trước khi dùng. RLS giới hạn đọc, ghi và xóa theo tài khoản. Revision giúp phát hiện hai tab ghi đè cùng một kế hoạch.
 
+## Thẻ ghi nhớ và ôn tập (Tự học)
+
+Mỗi kế hoạch tự học có tối đa 500 thẻ (5.000 thẻ mỗi tài khoản), lưu trong bảng `study_cards` thay cho mảng `cards` cũ trong kế hoạch; migration `202611300001_study_cards.sql` chuyển thẻ cũ sang bảng mới. Lịch ôn theo hộp Leitner do RPC `app_review_card` tính theo ngày Việt Nam:
+
+- **Quên**: về hộp 1, ôn lại ngay trong phiên và vẫn đến hạn hôm nay.
+- **Khó**: giữ hộp, ôn lại sau nửa khoảng cách của hộp (tối thiểu 1 ngày).
+- **Nhớ**: lên hộp kế tiếp, khoảng cách 1, 3, 7, 16, 35 ngày.
+
+Thẻ ở hộp 3 trở lên được tính là đã thuộc. Mỗi lần ôn ghi nhận một ngày học cho chuỗi ngày. Tab **Tự học** hiện mục **Ôn hôm nay** gom thẻ đến hạn của mọi kế hoạch; trang **Tổng quan** có nút mở thẳng phiên ôn. Người học chỉ sửa được nội dung thẻ; hộp và ngày đến hạn chỉ đổi qua RPC.
+
 ## Lộ trình theo chương
 
 Tab **Học theo tiến trình** mở lộ trình môn học: chọn môn, xem 8 chương và các bài, bấm **Học tiếp** để vào bài đang dở. Bài sau chỉ mở khi mọi bài trước đã qua. Đề cương (tên chương, bài và mục tiêu) nằm trong [`course.ts`](../apps/web/src/core/course.ts); mã bài có dạng `calculus.c3.l1` và không nên đổi sau khi đã có tiến độ.

@@ -546,6 +546,50 @@ describe("API authorization and asynchronous boundaries", () => {
     mocks.rpc.mockResolvedValue({ data: null, error: { code: "PGRST202", message: "missing" } });
     expect((await GET(request("course?subject=calculus"))).status).toBe(503);
   });
+  it("manages study cards only through owner-scoped queries and the review RPC", async () => {
+    const filters: [string, unknown][] = [];
+    const query = {
+      eq: (column: string, value: unknown) => { filters.push([column, value]); return query; },
+      lte: (column: string, value: unknown) => { filters.push([column, value]); return query; },
+      order: () => query,
+      limit: async () => ({ data: [], error: null }),
+      select: () => query,
+      maybeSingle: async () => ({ data: null, error: null }),
+    };
+    mocks.from.mockReturnValue({ select: () => query, update: () => query, delete: () => query });
+
+    expect((await GET(request(`cards?plan=${id}&user_id=foreign`))).status).toBe(200);
+    expect(filters).toEqual([["user_id", "authenticated-owner"], ["plan_id", id]]);
+    expect((await GET(request("cards?plan=invalid"))).status).toBe(400);
+    filters.length = 0;
+    expect((await GET(request("cards/due"))).status).toBe(200);
+    expect(filters[0]).toEqual(["user_id", "authenticated-owner"]);
+    expect(filters[1][0]).toBe("due_on");
+
+    mocks.rpc.mockResolvedValue({ data: 1, error: null });
+    const card = { id, front: "Đạo hàm của $x^2$?", back: "$2x$" };
+    expect((await POST(request("cards", { plan: id, cards: [card] }))).status).toBe(201);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_add_cards", { p_plan: id, p_cards: [card] });
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: "CARD_LIMIT" } });
+    expect((await POST(request("cards", { plan: id, cards: [card] }))).status).toBe(409);
+
+    mocks.rpc.mockResolvedValue({ data: { id, box: 2, due_on: "2026-12-03" }, error: null });
+    expect((await POST(request(`cards/${id}/review`, { grade: "good" }))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_review_card", { p_card: id, p_grade: "good" });
+    expect((await POST(request(`cards/${id}/review`, { grade: "easy" }))).status).toBe(400);
+
+    filters.length = 0;
+    expect((await POST(request(`cards/${id}`, { front: "Mới", back: "Sau" }))).status).toBe(404);
+    expect(filters).toEqual([["id", id], ["user_id", "authenticated-owner"]]);
+    expect((await DELETE(new NextRequest(`http://localhost:3000/api/cards/${id}`, {
+      method: "DELETE", headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+    }))).status).toBe(404);
+
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: "PGRST202", message: "missing" } });
+    const missing = await GET(request("cards/summary"));
+    expect(missing.status).toBe(503);
+    expect((await missing.json()).error).toContain("Thẻ ghi nhớ");
+  });
   it("deletes only the caller's own learning plan", async () => {
     const filters: [string, string][] = [];
     let found: { id: string } | null = { id };

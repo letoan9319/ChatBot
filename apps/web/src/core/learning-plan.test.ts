@@ -32,6 +32,8 @@ describe("learning plan helpers", () => {
     expect(planProgress("guided", guided)).toEqual({ done: 1, total: 3, label: "1/3 bài" });
     const self = { ...emptyPlanContent, summary: "Tóm tắt", cards: [{ front: "a", back: "b" }] };
     expect(planProgress("self", self)).toEqual({ done: 2, total: 5, label: "2/5 bước tự học" });
+    expect(planProgress("self", self, 0).done).toBe(1);
+    expect(planProgress("self", emptyPlanContent, 12).done).toBe(1);
   });
 
   it("builds valid plan content from every template", () => {

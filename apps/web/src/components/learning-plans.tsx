@@ -7,18 +7,28 @@ import {
 } from "@/core/learning-plan";
 import { subjects, uuid, type Subject } from "@/core/validation";
 import { MAX_JSON_BYTES } from "@/core/request-security";
+import type { CardSummary, StudyCard } from "@/core/study-cards";
 import "@fontsource-variable/inter";
+import { CardReview } from "./card-review";
 import { CoursePath } from "./course-path";
+import { PlanCards } from "./plan-cards";
 import styles from "./learning-plans.module.css";
 
 type Content = PlanInput["content"];
 const wizardSteps = ["Môn và chủ đề", "Mục tiêu và nhịp học", "Tài liệu nguồn"] as const;
 
-export function LearningPlans({ documents, onAsk, onAskLesson }: {
+export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0, onCardsChanged }: {
   documents: { id: string; name: string; status: string }[];
   onAsk: (ids: string[], topic: string) => void;
   onAskLesson: (subject: Subject, lessonId: string) => void;
+  /** Incremented by the workspace to open self study and review every due card. */
+  reviewRequest?: number;
+  onCardsChanged?: () => void;
 }) {
+  const [summary, setSummary] = useState<CardSummary | null>(null);
+  const [summaryReload, setSummaryReload] = useState(0);
+  const [cardReload, setCardReload] = useState(0);
+  const [reviewing, setReviewing] = useState<{ cards: StudyCard[]; title: string } | null>(null);
   const [plans, setPlans] = useState<LearningPlan[]>([]);
   const [legacy, setLegacy] = useState(false);
   const [mode, setMode] = useState<PlanInput["mode"]>("guided");
@@ -32,12 +42,52 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
   const [sourceQuery, setSourceQuery] = useState("");
   const [note, setNote] = useState("");
   const [source, setSource] = useState("");
-  const [front, setFront] = useState("");
-  const [back, setBack] = useState("");
   const [lessonIndex, setLessonIndex] = useState(0);
   const today = localDate();
   const savedContent = draft && (plans.find(plan => plan.id === draft.id)?.content ?? emptyPlanContent);
-  const dirty = Boolean(draft && (JSON.stringify(draft.content) !== JSON.stringify(savedContent) || note || source || front || back));
+  const dirty = Boolean(draft && (JSON.stringify(draft.content) !== JSON.stringify(savedContent) || note || source));
+
+  useEffect(() => {
+    if (mode !== "self") return;
+    let active = true;
+    fetch("/api/cards/summary", { signal: AbortSignal.timeout(12000) })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (active && data) setSummary(data); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [mode, summaryReload]);
+
+  useEffect(() => {
+    if (!reviewRequest) return;
+    setMode("self");
+    setLegacy(false);
+    void reviewAllDue();
+    // reviewAllDue only reads stable setters; rerun solely when a new request arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewRequest]);
+
+  async function reviewAllDue() {
+    try {
+      const response = await fetch("/api/cards/due", { signal: AbortSignal.timeout(12000) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Không tải được thẻ đến hạn.");
+      if (!data.length) { setMessage("Hôm nay không còn thẻ nào đến hạn ôn."); return; }
+      setReviewing({ cards: data, title: "Tất cả kế hoạch" });
+    } catch (error) {
+      setMessage((error as Error).message);
+    }
+  }
+
+  function finishReview() {
+    setReviewing(null);
+    setSummaryReload(value => value + 1);
+    setCardReload(value => value + 1);
+    onCardsChanged?.();
+  }
+
+  const cardCounts = new Map((summary?.plans ?? []).map(item => [item.plan_id, item]));
+  const dueTotal = (summary?.plans ?? []).reduce((sum, item) => sum + item.due, 0);
+  const duePlans = (summary?.plans ?? []).filter(item => item.due > 0).length;
   const payload = draft ? JSON.stringify(draft) : "";
   const payloadBytes = new TextEncoder().encode(payload).byteLength;
 
@@ -67,8 +117,6 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
     setNote("");
     setSource("");
     setSourceQuery("");
-    setFront("");
-    setBack("");
     setMessage("");
   }
 
@@ -211,19 +259,31 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
       <p>{loadError || "Đang tải kế hoạch học tập…"}</p>
       {loadError && <button onClick={() => { setLoadError(""); setReload(value => value + 1); }}>Thử lại</button>}
     </div>}
+    {mode === "self" && dueTotal > 0 && <section className={styles.dueBanner} aria-labelledby="due-heading">
+      <div>
+        <h2 id="due-heading">Ôn hôm nay</h2>
+        <p>{dueTotal} thẻ đến hạn ở {duePlans} kế hoạch. Ôn đúng hạn giúp bạn nhớ lâu hơn.</p>
+      </div>
+      <button type="button" className={styles.primary} disabled={busy} onClick={reviewAllDue}>Ôn {dueTotal} thẻ</button>
+    </section>}
+    {reviewing && <CardReview cards={reviewing.cards} title={reviewing.title} onClose={finishReview} />}
     {(mode === "self" || legacy) && ready && <div className={styles.workspace}>
       <section className={styles.saved} aria-labelledby="saved-plans-heading">
         <h2 id="saved-plans-heading">Kế hoạch của bạn</h2>
         <button className={styles.primary} disabled={busy} onClick={() => createPlan()}>Tạo kế hoạch</button>
         {visiblePlans.length > 0 && <ul>{visiblePlans.map(plan => {
           const status = reviewStatus(plan.content.review, today);
-          const planned = planProgress(plan.mode, plan.content);
+          const counts = cardCounts.get(plan.id);
+          const planned = planProgress(plan.mode, plan.content, plan.mode === "self" ? counts?.total ?? 0 : undefined);
           return <li key={plan.id}><button className={styles.card} disabled={busy}
             aria-current={draft?.id === plan.id ? "true" : undefined} onClick={() => select(plan)}>
             <strong>{plan.content.topic}</strong>
             <span>{subjects[plan.content.subject]} · {planned.label}</span>
             <progress value={planned.done} max={planned.total} aria-label={`Tiến độ ${planned.label}`} />
             <span className={styles.review} data-tone={status.tone}>{status.label}</span>
+            {counts && <span className={styles.review} data-tone={counts.due ? "today" : "upcoming"}>
+              {counts.due ? `${counts.due} thẻ đến hạn` : `${counts.learned}/${counts.total} thẻ đã thuộc`}
+            </span>}
           </button></li>;
         })}</ul>}
       </section>
@@ -277,8 +337,8 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
         <button type="button" disabled={!documents.some(item => item.status === "ready" && content.documents.includes(item.id))}
           onClick={() => onAsk(content.documents, mode === "guided" ? lesson.title : content.topic)}>Hỏi trợ giảng theo nội dung này</button>
       </fieldset>
-      <fieldset disabled={busy}>
-        <legend>{mode === "guided" ? "Bài học theo thứ tự" : "Tự kiểm tra theo chủ đề mẫu"}</legend>
+      {mode === "guided" && <fieldset disabled={busy}>
+        <legend>Bài học theo thứ tự</legend>
         {mode === "guided" && <p>Đã đạt {progress}/3 bài. Trả lời đúng để mở bài tiếp theo.</p>}
         <nav aria-label="Bài học">{course?.map((item, index) => <button type="button" key={item.title}
           aria-pressed={index === lessonIndex} disabled={mode === "guided" && index > progress}
@@ -289,9 +349,12 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
         {attempt && <p role="status">{attempt.answer === lesson.correct ? "Trả lời đúng." : "Chưa đúng. Đọc lại phần giải thích và thử lại."}</p>}
         <details><summary>Lịch sử tự kiểm tra</summary><ol>{content.attempts.map((item, index) =>
           <li key={index}>{course?.[item.lesson].title} · {item.answer === course?.[item.lesson].correct ? "Đúng" : "Cần ôn"} · {new Date(item.date).toLocaleString("vi-VN")}</li>)}</ol></details>
-      </fieldset>
+      </fieldset>}
+      {mode === "self" && <PlanCards planId={draft.id} saved={draft.revision !== null} reload={cardReload}
+        onReview={cards => setReviewing({ cards, title: content.topic || "Kế hoạch" })}
+        onChanged={() => { setSummaryReload(value => value + 1); onCardsChanged?.(); }} />}
       {mode === "self" && <fieldset disabled={busy}>
-        <legend>Ghi chú và ôn tập</legend>
+        <legend>Ghi chú và tóm tắt</legend>
         <label>Ghi chú <textarea maxLength={600} value={note} onChange={event => setNote(event.target.value)} /></label>
         <label>Liên kết đoạn nguồn (tùy chọn) <input value={source} onChange={event => setSource(event.target.value)} /></label>
         <button type="button" disabled={!note.trim() || content.notes.length >= 12} onClick={addNote}>Thêm ghi chú</button>
@@ -299,13 +362,6 @@ export function LearningPlans({ documents, onAsk, onAskLesson }: {
           <a href={"/study/documents/" + item.source + (item.chunk ? "?chunk=" + item.chunk : "")} target="_blank" rel="noreferrer">Mở nguồn</a>}
           <button type="button" onClick={() => edit("notes", content.notes.filter((_, i) => i !== index))}>Bỏ ghi chú</button></li>)}</ul>
         <label>Tóm tắt <textarea maxLength={800} value={content.summary} onChange={event => edit("summary", event.target.value)} /></label>
-        <label>Mặt trước thẻ <input maxLength={200} value={front} onChange={event => setFront(event.target.value)} /></label>
-        <label>Mặt sau thẻ <textarea maxLength={300} value={back} onChange={event => setBack(event.target.value)} /></label>
-        <button type="button" disabled={!front.trim() || !back.trim() || content.cards.length >= 12} onClick={() => {
-          edit("cards", [...content.cards, { front, back }]); setFront(""); setBack("");
-        }}>Thêm thẻ</button>
-        {content.cards.map((card, index) => <details key={index}><summary>{card.front}</summary><p>{card.back}</p>
-          <button type="button" onClick={() => edit("cards", content.cards.filter((_, i) => i !== index))}>Bỏ thẻ</button></details>)}
       </fieldset>}
       <fieldset disabled={busy}>
         <legend>Đánh giá và điều chỉnh</legend>

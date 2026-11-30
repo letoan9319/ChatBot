@@ -52,6 +52,7 @@ before(async () => {
     "202611280001_course_lessons.sql",
     "202611280002_native_question_images.sql",
     "202611280003_r2_storage_quota.sql",
+    "202611300001_study_cards.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -692,6 +693,63 @@ test("course lessons are curated by managers, hide answers and grade progress on
   } finally {
     await db.exec("reset role");
   }
+});
+
+test("study cards stay private, respect plan ownership and follow the Leitner schedule", async () => {
+  const owner = await learner(), stranger = await learner();
+  const plan = randomUUID(), guided = randomUUID(), foreign = randomUUID();
+  await asUser(owner, async () => {
+    await db.query("insert into learning_plans(id,mode,content) values($1,'self','{}'),($2,'guided','{}')", [plan, guided]);
+  });
+  await asUser(stranger, () => db.query("insert into learning_plans(id,mode,content) values($1,'self','{}')", [foreign]));
+  const card = (front = "Đạo hàm của $x^2$?", back = "$2x$") => ({ id: randomUUID(), front, back });
+  const add = (user, target, cards) => rpc(user, "app_add_cards", [target, JSON.stringify(cards)]);
+  const first = card(), second = card("Giới hạn $\\frac{\\sin x}{x}$ khi $x \\to 0$?", "$1$");
+
+  assert.equal(await add(owner, plan, [first, second]), 2);
+  assert.equal(await add(owner, plan, [first]), 0);
+  await assert.rejects(add(owner, guided, [card()]), /NOT_FOUND/);
+  await assert.rejects(add(owner, foreign, [card()]), /NOT_FOUND/);
+  await assert.rejects(add(stranger, plan, [card()]), /NOT_FOUND/);
+  await assert.rejects(add(owner, plan, [card(" ", "x")]), /INVALID_INPUT/);
+  await assert.rejects(add(owner, plan, Array.from({ length: 51 }, () => card())), /INVALID_INPUT/);
+
+  const today = (await db.query("select app_private.study_today() as d")).rows[0].d;
+  const dueDate = (days) => {
+    const date = new Date(today);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  };
+  const summary = await rpc(owner, "app_card_summary");
+  assert.deepEqual(summary.plans, [{ plan_id: plan, total: 2, due: 2, learned: 0 }]);
+  assert.deepEqual((await rpc(stranger, "app_card_summary")).plans, []);
+
+  const review = (grade, id = first.id, user = owner) => rpc(user, "app_review_card", [id, grade]);
+  assert.deepEqual(await review("good"), { id: first.id, box: 1, due_on: dueDate(1) });
+  assert.deepEqual(await review("good"), { id: first.id, box: 2, due_on: dueDate(3) });
+  assert.deepEqual(await review("hard"), { id: first.id, box: 2, due_on: dueDate(1) });
+  assert.deepEqual(await review("again"), { id: first.id, box: 1, due_on: dueDate(0) });
+  await assert.rejects(review("easy"), /INVALID_INPUT/);
+  await assert.rejects(review("good", first.id, stranger), /NOT_FOUND/);
+  const stored = (await db.query("select reviews,lapses from study_cards where id=$1", [first.id])).rows[0];
+  assert.deepEqual(stored, { reviews: 4, lapses: 1 });
+  assert.equal((await rpc(owner, "app_get_streak")).today_completed, true);
+
+  await asUser(owner, async () => {
+    assert.equal((await db.query("update study_cards set front='Sửa mặt trước' where id=$1 returning id", [second.id])).rows.length, 1);
+    await assert.rejects(db.query("update study_cards set box=5 where id=$1", [second.id]), /permission denied/);
+    await assert.rejects(db.query("insert into study_cards(id,plan_id,front,back) values($1,$2,'a','b')", [randomUUID(), plan]), /permission denied/);
+  });
+  await asUser(stranger, async () => {
+    assert.equal((await db.query("select id from study_cards")).rows.length, 0);
+    assert.equal((await db.query("update study_cards set front='x' where id=$1 returning id", [second.id])).rows.length, 0);
+    assert.equal((await db.query("delete from study_cards where id=$1 returning id", [second.id])).rows.length, 0);
+  });
+  await asUser(owner, async () => {
+    assert.equal((await db.query("delete from study_cards where id=$1 returning id", [second.id])).rows.length, 1);
+    await db.query("delete from learning_plans where id=$1", [plan]);
+    assert.equal((await db.query("select id from study_cards")).rows.length, 0);
+  });
 });
 
 test("chat lifecycle protects ownership, retains partial answers, and expires temporary chat", async () => {

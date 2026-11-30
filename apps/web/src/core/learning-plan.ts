@@ -65,14 +65,15 @@ type Content = PlanInput["content"];
 export const emptyPlanContent: Content = { subject: "calculus", topic: "", goal: "", baseline: "", schedule: "",
   documents: [], notes: [], summary: "", cards: [], attempts: [], review: "", assessment: "" };
 
-export function planProgress(mode: PlanInput["mode"], content: Content) {
+/** cardCount is the number of study cards stored for the plan; it replaces the legacy in-document cards. */
+export function planProgress(mode: PlanInput["mode"], content: Content, cardCount?: number) {
   if (mode === "guided") {
     const done = completedLessons(content);
     const total = lessons[content.subject].length;
     return { done, total, label: `${done}/${total} bài` };
   }
   const steps = [content.documents.length > 0, content.notes.length > 0, content.summary.trim() !== "",
-    content.cards.length > 0, content.assessment.trim() !== ""];
+    (cardCount ?? content.cards.length) > 0, content.assessment.trim() !== ""];
   const done = steps.filter(Boolean).length;
   return { done, total: steps.length, label: `${done}/${steps.length} bước tự học` };
 }

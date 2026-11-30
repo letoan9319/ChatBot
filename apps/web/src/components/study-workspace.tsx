@@ -37,6 +37,7 @@ import type { UserPermissions } from "@/core/roles";
 import type { AvatarId } from "@/core/pixel-packs";
 import { LearningPlans } from "./learning-plans";
 import { tutorPrompt } from "@/core/course";
+import type { CardSummary } from "@/core/study-cards";
 import { StudyGroups } from "./study-groups";
 import { useStudyPreferences } from "./use-study-preferences";
 import { shouldSendQuestion } from "@/core/study-preferences";
@@ -124,6 +125,9 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const [dataError, setDataError] = useState("");
   const [view, setView] = useState<"overview" | "study" | "library" | "groups" | "settings" | "plans">(initialConversationId ? "study" : initialLibrary ? "library" : "overview");
   const [plansOpened, setPlansOpened] = useState(false);
+  const [dueCards, setDueCards] = useState<number | null>(null);
+  const [dueReload, setDueReload] = useState(0);
+  const [reviewRequest, setReviewRequest] = useState(0);
   const [groupToOpen, setGroupToOpen] = useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
   const [copiedMessage, setCopiedMessage] = useState<string | null>(null);
@@ -595,6 +599,21 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     setPlansOpened(true);
     setView("plans");
   }
+  function reviewDueCards() {
+    showPlans();
+    setReviewRequest(value => value + 1);
+  }
+  useEffect(() => {
+    if (view !== "overview") return;
+    let active = true;
+    fetch("/api/cards/summary", { signal: AbortSignal.timeout(12000) })
+      .then(response => response.ok ? response.json() : null)
+      .then((data: CardSummary | null) => {
+        if (active) setDueCards(data ? data.plans.reduce((sum, item) => sum + item.due, 0) : null);
+      })
+      .catch(() => { if (active) setDueCards(null); });
+    return () => { active = false; };
+  }, [view, dueReload]);
   function goToStudy() {
     setView("study");
     setTab("chat");
@@ -722,7 +741,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           streak={streak} streakError={streakError} loading={loading} unavailable={Boolean(dataError)}
           onNewConversation={() => openConversation(null)} onLibrary={() => showLibrary("knowledge")}
           onPersonalLibrary={() => showLibrary("documents")} onHistory={() => showLibrary("history")}
-          onPlans={showPlans} onConversation={openConversation} />}
+          onPlans={showPlans} onConversation={openConversation} dueCards={dueCards} onReview={reviewDueCards} />}
         {view === "settings" && <StudySettings preferences={preferences} onChange={updatePreferences} storageAvailable={storageAvailable}
           username={username} avatar={avatar} onAvatarChange={setAvatar} />}
         {view === "groups" && <StudyGroups userId={userId} username={username} initialGroupId={groupToOpen} onSelectGroup={setGroupToOpen} />}
@@ -734,6 +753,8 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               setSelected(ids.filter(id => [...documents, ...knowledge].some(doc => doc.id === id && doc.status === "ready")));
               setQuestion(`Giúp tôi học chủ đề “${topic}” dựa trên tài liệu đã chọn.`);
             }}
+            reviewRequest={reviewRequest}
+            onCardsChanged={() => setDueReload(value => value + 1)}
             onAskLesson={(subject, lessonId) => {
               openConversation(null);
               setSelected([]);

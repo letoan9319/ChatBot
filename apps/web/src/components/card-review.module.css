@@ -1,0 +1,83 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+.dialog {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 44rem);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: clamp(18px, 3vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: "Inter Variable", var(--font-body);
+  outline: none;
+}
+.header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.header h2 { margin: 0; font-size: 1.15rem; font-weight: 750; overflow-wrap: anywhere; }
+.meta { margin: 0; color: var(--muted); font-size: .875rem; font-weight: 500; }
+.progress {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--line);
+  appearance: none;
+}
+.progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+.progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
+.progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; }
+
+.card { display: grid; gap: 12px; }
+.face {
+  display: grid;
+  gap: 6px;
+  min-height: 7rem;
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface-alt);
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+.face[data-back] { border-color: var(--green-strong-line); background: var(--primary-soft); }
+.face p { margin: 0; }
+.label { color: var(--muted); font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+
+.dialog button {
+  padding: 9px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 650;
+}
+.dialog button:hover:not(:disabled) { border-color: var(--green-strong-line); background: var(--neutral-hover); }
+.dialog button:disabled { opacity: .6; cursor: not-allowed; }
+.dialog .primary { background: var(--primary); border-color: var(--primary-edge); color: var(--on-primary); }
+.dialog .primary:hover:not(:disabled) { background: var(--primary-hover); }
+
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.grades { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.dialog .grades button { display: grid; gap: 2px; padding: 12px; }
+.grades span { color: var(--muted); font-size: .8125rem; font-weight: 500; }
+.dialog .grades button[data-grade="again"] { border-color: var(--danger-line); }
+.dialog .grades button[data-grade="hard"] { border-color: var(--warning); }
+.dialog .grades button[data-grade="good"] { border-color: var(--green-strong-line); }
+
+.summary { display: grid; gap: 8px; justify-items: start; }
+.summary p { margin: 0; }
+.error { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--danger-soft); color: var(--danger-ink); }
+
+@media (max-width: 520px) {
+  .grades { grid-template-columns: minmax(0, 1fr); }
+}
