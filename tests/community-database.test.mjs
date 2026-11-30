@@ -53,6 +53,7 @@ before(async () => {
     "202611280002_native_question_images.sql",
     "202611280003_r2_storage_quota.sql",
     "202611300001_study_cards.sql",
+    "202612010001_practice_attempts.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -750,6 +751,43 @@ test("study cards stay private, respect plan ownership and follow the Leitner sc
     await db.query("delete from learning_plans where id=$1", [plan]);
     assert.equal((await db.query("select id from study_cards")).rows.length, 0);
   });
+});
+
+test("practice attempts are scored on the server and stay private to the plan owner", async () => {
+  const owner = await learner(), stranger = await learner();
+  const plan = randomUUID(), guided = randomUUID();
+  await asUser(owner, () => db.query("insert into learning_plans(id,mode,content) values($1,'self','{}'),($2,'guided','{}')", [plan, guided]));
+  const item = (answer, correct = 1) => ({ question: "Đạo hàm của $x^2$?", options: ["$x$", "$2x$", "$x^2$"], correct, explanation: "Quy tắc lũy thừa.", answer });
+  const record = (user, target, items, id = randomUUID(), scope = "Đạo hàm") =>
+    rpc(user, "app_record_practice", [id, target, scope, JSON.stringify(items)]);
+
+  const id = randomUUID();
+  const saved = await record(owner, plan, [item(1), item(0), item(null)], id);
+  assert.equal(saved.total, 3);
+  assert.equal(saved.correct, 1);
+  assert.equal((await record(owner, plan, [item(1), item(0), item(null)], id)).id, id);
+  await assert.rejects(record(owner, guided, [item(1)]), /NOT_FOUND/);
+  await assert.rejects(record(stranger, plan, [item(1)]), /NOT_FOUND/);
+  await assert.rejects(record(owner, plan, [item(5)]), /INVALID_INPUT/);
+  await assert.rejects(record(owner, plan, [{ ...item(1), correct: 7 }]), /INVALID_INPUT/);
+  await assert.rejects(record(owner, plan, [{ question: "x", options: ["a", "b"], correct: 0 }]), /INVALID_INPUT/);
+  await assert.rejects(record(owner, plan, Array.from({ length: 21 }, () => item(1))), /INVALID_INPUT/);
+  await assert.rejects(record(owner, plan, [item(1)], randomUUID(), " "), /INVALID_INPUT/);
+  assert.equal((await rpc(owner, "app_get_streak")).today_completed, true);
+
+  await asUser(owner, async () => {
+    await assert.rejects(db.query("insert into practice_attempts(id,plan_id,scope,total,correct,items) values($1,$2,'x',1,1,'[]')", [randomUUID(), plan]), /permission denied/);
+    await assert.rejects(db.query("update practice_attempts set correct=3 where id=$1", [id]), /permission denied/);
+    assert.equal((await db.query("select id from practice_attempts")).rows.length, 1);
+  });
+  await asUser(stranger, async () => {
+    assert.equal((await db.query("select id from practice_attempts")).rows.length, 0);
+    assert.equal((await db.query("delete from practice_attempts where id=$1 returning id", [id])).rows.length, 0);
+  });
+  for (let index = 0; index < 51; index++) await record(owner, plan, [item(1)]);
+  assert.equal((await db.query("select count(*)::int as n from practice_attempts where plan_id=$1", [plan])).rows[0].n, 50);
+  await asUser(owner, () => db.query("delete from learning_plans where id=$1", [plan]));
+  assert.equal((await db.query("select count(*)::int as n from practice_attempts where plan_id=$1", [plan])).rows[0].n, 0);
 });
 
 test("chat lifecycle protects ownership, retains partial answers, and expires temporary chat", async () => {

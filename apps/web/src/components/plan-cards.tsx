@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { cardStage, MAX_CARDS_PER_PLAN, studyToday, type StudyCard } from "@/core/study-cards";
+import type { Subject } from "@/core/validation";
+import { AiCardGenerator } from "./ai-card-generator";
 import { Markdown } from "./markdown";
 import styles from "./plan-cards.module.css";
 
@@ -23,14 +25,18 @@ const dateLabel = (day: string, today: string) => {
   return `Ôn ngày ${date}/${month}${year === today.slice(0, 4) ? "" : `/${year}`}`;
 };
 
-export function PlanCards({ planId, saved, reload, onReview, onChanged }: {
+export function PlanCards({ planId, saved, reload, subject, documentIds, defaultScope, onReview, onChanged }: {
   planId: string;
   saved: boolean;
   reload: number;
+  subject: Subject;
+  documentIds: string[];
+  defaultScope: string;
   onReview: (cards: StudyCard[]) => void;
   onChanged: () => void;
 }) {
   const [cards, setCards] = useState<StudyCard[]>([]);
+  const [localReload, setLocalReload] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [front, setFront] = useState("");
@@ -48,7 +54,7 @@ export function PlanCards({ planId, saved, reload, onReview, onChanged }: {
       .catch(reason => { if (active) setError((reason as Error).message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [planId, saved, reload]);
+  }, [planId, saved, reload, localReload]);
 
   // Rendered inside the plan form, so adding a card must not submit or nest a form.
   async function add() {
@@ -120,6 +126,10 @@ export function PlanCards({ planId, saved, reload, onReview, onChanged }: {
       </div>
     </header>
     {cards.length > 0 && <progress value={learned} max={cards.length} aria-label={`Đã thuộc ${learned}/${cards.length} thẻ`} />}
+
+    <AiCardGenerator planId={planId} subject={subject} documentIds={documentIds} defaultScope={defaultScope}
+      remaining={MAX_CARDS_PER_PLAN - cards.length}
+      onAdded={() => { setLocalReload(value => value + 1); onChanged(); }} />
 
     <div className={styles.add} role="group" aria-label="Thêm thẻ mới">
       <label>Mặt trước (câu hỏi)

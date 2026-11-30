@@ -253,9 +253,13 @@ export function tutorPrompt(lessonId: string) {
 export function parseDraft(answer: string): { body: string; quiz: QuizItem[] } {
   const marker = answer.search(/^#{1,4}\s*Câu hỏi kiểm tra\s*$/im);
   if (marker === -1) return { body: answer.trim(), quiz: [] };
-  const body = answer.slice(0, marker).trim();
+  return { body: answer.slice(0, marker).trim(), quiz: parseQuizBlocks(answer.slice(marker)) };
+}
+
+/** Read "Câu N:" multiple-choice blocks (options A–E, "Đáp án:", "Giải thích:"); drops invalid ones. */
+export function parseQuizBlocks(text: string, limit = 10): QuizItem[] {
   const quiz: QuizItem[] = [];
-  const blocks = answer.slice(marker).split(/^\s*\**\s*Câu\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
+  const blocks = text.split(/^\s*\**\s*Câu\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
   for (const block of blocks) {
     const lines = block.split("\n").map(line => line.trim()).filter(Boolean);
     const options: string[] = [];
@@ -273,9 +277,9 @@ export function parseDraft(answer: string): { body: string; quiz: QuizItem[] } {
     }
     const item = { question: question.join(" ").trim(), options, correct, explanation: explanation || undefined };
     if (quizItemSchema.safeParse(item).success) quiz.push(item);
-    if (quiz.length === 10) break;
+    if (quiz.length === limit) break;
   }
-  return { body, quiz };
+  return quiz;
 }
 
 /** Keep only citations the lecture body still uses, so learners never see dangling labels. */

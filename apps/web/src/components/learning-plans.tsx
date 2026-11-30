@@ -12,6 +12,7 @@ import "@fontsource-variable/inter";
 import { CardReview } from "./card-review";
 import { CoursePath } from "./course-path";
 import { PlanCards } from "./plan-cards";
+import { PlanPractice } from "./plan-practice";
 import styles from "./learning-plans.module.css";
 
 type Content = PlanInput["content"];
@@ -195,6 +196,8 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
 
   const visiblePlans = sortByReview(plans.filter(plan => plan.mode === mode), today);
   const readySources = documents.filter(item => item.status === "ready");
+  // Only saved document choices are sent to the tutor, so generation matches what the plan stores.
+  const readyPlanDocuments = (savedContent?.documents ?? []).filter(id => readySources.some(item => item.id === id));
   const visibleSources = readySources.filter(item => item.name.toLocaleLowerCase("vi-VN")
     .includes(sourceQuery.trim().toLocaleLowerCase("vi-VN")));
   const createPlan = (template: PlanTemplate | null = null) =>
@@ -351,8 +354,12 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
           <li key={index}>{course?.[item.lesson].title} · {item.answer === course?.[item.lesson].correct ? "Đúng" : "Cần ôn"} · {new Date(item.date).toLocaleString("vi-VN")}</li>)}</ol></details>
       </fieldset>}
       {mode === "self" && <PlanCards planId={draft.id} saved={draft.revision !== null} reload={cardReload}
+        subject={content.subject} documentIds={readyPlanDocuments} defaultScope={content.topic}
         onReview={cards => setReviewing({ cards, title: content.topic || "Kế hoạch" })}
         onChanged={() => { setSummaryReload(value => value + 1); onCardsChanged?.(); }} />}
+      {mode === "self" && <PlanPractice key={draft.id} planId={draft.id} saved={draft.revision !== null}
+        subject={content.subject} documentIds={readyPlanDocuments} defaultScope={content.topic}
+        onCardsAdded={() => { setCardReload(value => value + 1); setSummaryReload(value => value + 1); onCardsChanged?.(); }} />}
       {mode === "self" && <fieldset disabled={busy}>
         <legend>Ghi chú và tóm tắt</legend>
         <label>Ghi chú <textarea maxLength={600} value={note} onChange={event => setNote(event.target.value)} /></label>

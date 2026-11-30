@@ -41,6 +41,7 @@ Tất cả các endpoint dưới đây yêu cầu đăng nhập. Body JSON, tố
 | DELETE `/api/learning-plans/:id` | Xóa kế hoạch thuộc tài khoản hiện tại |
 | GET `/api/cards?plan=`, `/api/cards/due`, `/api/cards/summary` | Thẻ của một kế hoạch, thẻ đến hạn hôm nay và số liệu theo kế hoạch |
 | POST `/api/cards`, POST/DELETE `/api/cards/:id`, POST `/api/cards/:id/review` | Thêm thẻ theo lô, sửa hoặc xóa thẻ, ghi kết quả ôn theo lịch Leitner |
+| GET `/api/practice?plan=`, POST `/api/practice`, DELETE `/api/practice/:id` | Lịch sử luyện tập của kế hoạch, ghi một lần làm đề (máy chủ tự chấm), xóa một lần làm |
 | GET `/api/course?subject=` | Danh sách bài đã công bố và tiến độ của người học trong môn |
 | GET `/api/course/lessons/:lessonId` | Bài giảng đã công bố, câu hỏi không kèm đáp án |
 | POST `/api/course/lessons/:lessonId/submit`, `/complete` | Chấm bài kiểm tra ở máy chủ hoặc hoàn thành bài chưa có câu hỏi |

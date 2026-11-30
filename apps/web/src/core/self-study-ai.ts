@@ -1,0 +1,99 @@
+import { z } from "zod";
+import { parseQuizBlocks, type QuizItem } from "./course";
+import { subjects, type Subject, uuid } from "./validation";
+
+/** Remove [S1]-style citation marks and the worker's trailing italic notes from generated text. */
+export function cleanGenerated(text: string) {
+  const lines = text.replace(/\s*\[S\d{1,2}\]/g, "").trimEnd().split("\n");
+  while (lines.length && /^\s*\*[^*].*\*\s*$/.test(lines[lines.length - 1])) lines.pop();
+  return lines.join("\n").trim();
+}
+
+const scopeText = (scope: string) => scope.trim().replace(/\s+/g, " ").slice(0, 200);
+const sourceHint = (withDocuments: boolean) => withDocuments ? "dựa trên tài liệu đã chọn" : "dựa trên giáo trình của môn";
+
+/**
+ * Card request. Phrased as a concept request so the worker explains rather than withholds answers
+ * (its exercise guidance hides final answers for phrases like "tính đạo hàm" or "giải bài").
+ */
+export function cardPrompt(scope: string, subject: Subject, count: number, withDocuments: boolean) {
+  return [
+    `Soạn ${count} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
+    "Mỗi thẻ chỉ hỏi một ý, mặt trước ngắn gọn, mặt sau chính xác và đầy đủ. Công thức viết bằng $...$.",
+    "Chỉ viết các thẻ theo đúng mẫu, không thêm lời dẫn:",
+    "Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>",
+  ].join("\n");
+}
+
+export function quizPrompt(scope: string, subject: Subject, count: number, withDocuments: boolean) {
+  return [
+    `Soạn ${count} câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
+    "Mỗi câu có 4 phương án, đúng một phương án đúng, các phương án sai phải hợp lý. Công thức viết bằng $...$.",
+    "Chỉ viết các câu theo đúng mẫu, không thêm lời dẫn:",
+    "Câu 1: <nội dung>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <chữ cái>\nGiải thích: <một câu>",
+  ].join("\n");
+}
+
+export type GeneratedCard = { front: string; back: string };
+
+/** Read "Thẻ N:" blocks with "Hỏi:" and "Đáp:" parts; the answer may span several lines. */
+export function parseCards(answer: string, limit = 30): GeneratedCard[] {
+  const cards: GeneratedCard[] = [];
+  const blocks = cleanGenerated(answer).split(/^\s*\**\s*Thẻ\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
+  for (const block of blocks) {
+    const front: string[] = [];
+    const back: string[] = [];
+    let part: "front" | "back" | null = null;
+    for (const raw of block.split("\n")) {
+      const line = raw.trim();
+      const ask = line.match(/^\**(?:Hỏi|Mặt trước)\**\s*:\s*\**\s*(.*)$/i);
+      const reply = line.match(/^\**(?:Đáp|Mặt sau)\**\s*:\s*\**\s*(.*)$/i);
+      if (ask) { part = "front"; if (ask[1]) front.push(ask[1]); }
+      else if (reply) { part = "back"; if (reply[1]) back.push(reply[1]); }
+      else if (part === "front" && line) front.push(line);
+      else if (part === "back") back.push(raw.trimEnd());
+    }
+    const card = { front: front.join(" ").trim(), back: back.join("\n").trim() };
+    if (card.front && card.back && card.front.length <= 500 && card.back.length <= 1000) cards.push(card);
+    if (cards.length === limit) break;
+  }
+  return cards;
+}
+
+export function parseQuiz(answer: string, limit = 10): QuizItem[] {
+  return parseQuizBlocks(cleanGenerated(answer), limit);
+}
+
+/** A practice question as stored after the learner answered it. */
+export type PracticeItem = QuizItem & { answer: number | null };
+export type PracticeAttempt = {
+  id: string; plan_id: string; scope: string; total: number; correct: number; items: PracticeItem[]; created_at: string;
+};
+
+export const practiceSchema = z.object({
+  id: uuid,
+  plan: uuid,
+  scope: z.string().trim().min(1).max(200),
+  items: z.array(z.object({
+    question: z.string().trim().min(1).max(600),
+    options: z.array(z.string().trim().min(1).max(300)).min(2).max(5),
+    correct: z.number().int().min(0).max(4),
+    explanation: z.string().max(1000).optional(),
+    answer: z.number().int().min(0).max(4).nullable(),
+  }).strict().refine(item => item.correct < item.options.length && (item.answer === null || item.answer < item.options.length),
+    "Đáp án không hợp lệ.")).min(1).max(20),
+}).strict();
+
+export const practiceScore = (items: PracticeItem[]) => ({
+  correct: items.filter(item => item.answer === item.correct).length,
+  total: items.length,
+});
+
+/** Turn missed questions into review cards: the question on the front, the right answer and reason on the back. */
+export function cardsFromMistakes(items: PracticeItem[]): GeneratedCard[] {
+  return items.filter(item => item.answer !== item.correct).map(item => {
+    const answer = item.options[item.correct];
+    const back = item.explanation ? `${answer}\n\n${item.explanation}` : answer;
+    return { front: item.question.slice(0, 500), back: back.slice(0, 1000) };
+  });
+}

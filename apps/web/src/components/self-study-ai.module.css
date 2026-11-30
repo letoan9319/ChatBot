@@ -1,0 +1,88 @@
+.section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(16px, 2.25vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.section h3 { margin: 0; font-size: 1.05rem; font-weight: 750; }
+.panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--green-strong-line);
+  border-radius: 12px;
+  background: var(--surface-alt);
+}
+.heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.meta { margin: 0; color: var(--muted); font-size: .875rem; font-weight: 500; }
+.notice, .error { margin: 0; padding: 10px 14px; border-radius: 10px; }
+.notice { background: var(--primary-soft); color: var(--primary-ink); }
+.error { background: var(--danger-soft); color: var(--danger-ink); }
+
+.controls { display: grid; grid-template-columns: minmax(0, 1fr) 9rem; gap: 10px; }
+.controls label { display: grid; gap: 4px; font-weight: 650; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.section input:not([type="checkbox"]):not([type="radio"]), .section select, .section textarea,
+.panel input:not([type="checkbox"]):not([type="radio"]), .panel select, .panel textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+}
+.panel textarea { min-height: 3rem; resize: vertical; }
+
+.candidates { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.candidates li { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.candidates li[data-off] { opacity: .55; }
+.pick, .preview { grid-column: 1 / -1; }
+.pick { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+.preview summary { cursor: pointer; color: var(--muted); font-size: .875rem; }
+.preview p { margin: 4px 0; }
+
+.quiz, .result { display: grid; gap: 12px; }
+.question { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.questionText { display: flex; gap: 6px; align-items: baseline; }
+.questionText p, .option p, .review p { margin: 0; }
+.option { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.option:hover { background: var(--neutral-hover); }
+.option input { accent-color: var(--primary-edge); }
+.score { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--warning-soft); color: var(--warning-ink); font-weight: 700; }
+.score[data-good="true"] { background: var(--primary-soft); color: var(--primary-ink); }
+
+.review { display: grid; gap: 10px; margin: 0; padding-left: 1.4rem; }
+.review li { padding: 8px 10px; border-left: 3px solid var(--danger-line); border-radius: 4px; }
+.review li[data-right="true"] { border-left-color: var(--green-strong-line); }
+.history summary { cursor: pointer; font-weight: 650; }
+.history ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.history li details { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+
+.section button, .panel button, .launch {
+  padding: 7px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 650;
+}
+.section button:hover:not(:disabled), .panel button:hover:not(:disabled), .launch:hover {
+  border-color: var(--green-strong-line);
+  background: var(--neutral-hover);
+}
+.section button:disabled, .panel button:disabled { opacity: .6; cursor: not-allowed; }
+.section .primary, .panel .primary { background: var(--primary); border-color: var(--primary-edge); color: var(--on-primary); }
+.section .primary:hover:not(:disabled), .panel .primary:hover:not(:disabled) { background: var(--primary-hover); }
+.launch { justify-self: start; border-style: dashed; }
+.section .quiet { justify-self: start; padding: 2px 8px; border-color: transparent; color: var(--muted); font-size: .8125rem; }
+
+@media (max-width: 660px) {
+  .controls, .candidates li { grid-template-columns: minmax(0, 1fr); }
+}

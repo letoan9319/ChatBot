@@ -3,6 +3,7 @@ import { z } from "zod";
 import { groupReactionOptions } from "@/core/group-reactions";
 import { learningPlanSchema } from "@/core/learning-plan";
 import { lessonIdSchema, lessonSaveSchema, quizSubmitSchema } from "@/core/course";
+import { practiceSchema } from "@/core/self-study-ai";
 import { addCardsSchema, CARD_COLUMNS, editCardSchema, MAX_CARDS_PER_PLAN, reviewSchema, studyToday } from "@/core/study-cards";
 import { sessionClient, storageAdmin } from "@/core/supabase-server";
 import {
@@ -151,7 +152,8 @@ async function handle(request: NextRequest) {
       );
     }
     const imagePost = request.method === "POST" && /^\/api\/groups\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
-    const lessonPost = request.method === "POST" && /^\/api\/course\/manage\/?$/.test(request.nextUrl.pathname);
+    // Reviewed lectures and answered practice tests are larger than ordinary JSON requests.
+    const lessonPost = request.method === "POST" && /^\/api\/(?:course\/manage|practice)\/?$/.test(request.nextUrl.pathname);
     const bodyLimit = imagePost ? 710_000 : lessonPost ? LESSON_JSON_BYTES : undefined;
     if (request.method !== "GET") checkMutationRequest(request, bodyLimit);
     const db = await sessionClient();
@@ -240,11 +242,38 @@ async function handle(request: NextRequest) {
         return json(result.data, revision === null ? 201 : 200);
       }
     }
+    if (resource === "practice") {
+      if (method === "GET" && parts.length === 1) {
+        const plan = uuid.parse(request.nextUrl.searchParams.get("plan"));
+        const { data, error } = await db.from("practice_attempts")
+          .select("id,plan_id,scope,total,correct,items,created_at")
+          .eq("user_id", user.id).eq("plan_id", plan)
+          .order("created_at", { ascending: false }).limit(20);
+        checkCourse(error, "Đề luyện tập");
+        return json(data ?? []);
+      }
+      if (method === "POST" && parts.length === 1) {
+        const value = practiceSchema.parse(await body());
+        const { data, error } = await db.rpc("app_record_practice", {
+          p_id: value.id, p_plan: value.plan, p_scope: value.scope, p_items: value.items,
+        });
+        checkCourse(error, "Đề luyện tập");
+        return json(data, 201);
+      }
+      if (method === "DELETE" && rawId && parts.length === 2) {
+        const { data, error } = await db.from("practice_attempts").delete()
+          .eq("id", uuid.parse(rawId)).eq("user_id", user.id).select("id").maybeSingle();
+        checkCourse(error, "Đề luyện tập");
+        if (!data) throw new ApiError(404, "Không tìm thấy lần luyện tập.");
+        return json({ deleted: true });
+      }
+    }
     if (resource === "cards") {
       const plan = request.nextUrl.searchParams.get("plan");
       if (method === "GET" && parts.length === 1) {
+        const planId = uuid.parse(plan);
         const { data, error } = await db.from("study_cards").select(CARD_COLUMNS)
-          .eq("user_id", user.id).eq("plan_id", uuid.parse(plan)).order("created_at").limit(MAX_CARDS_PER_PLAN);
+          .eq("user_id", user.id).eq("plan_id", planId).order("created_at").limit(MAX_CARDS_PER_PLAN);
         checkCards(error);
         return json(data ?? []);
       }

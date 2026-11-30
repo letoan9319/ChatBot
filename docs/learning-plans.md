@@ -27,6 +27,16 @@ Mỗi kế hoạch tự học có tối đa 500 thẻ (5.000 thẻ mỗi tài kh
 
 Thẻ ở hộp 3 trở lên được tính là đã thuộc. Mỗi lần ôn ghi nhận một ngày học cho chuỗi ngày. Tab **Tự học** hiện mục **Ôn hôm nay** gom thẻ đến hạn của mọi kế hoạch; trang **Tổng quan** có nút mở thẳng phiên ôn. Người học chỉ sửa được nội dung thẻ; hộp và ngày đến hạn chỉ đổi qua RPC.
 
+## Tạo thẻ và đề luyện tập bằng AI (Tự học)
+
+Trong kế hoạch tự học đã lưu, **Tạo thẻ bằng AI** và **Luyện tập** gửi yêu cầu qua hội thoại tạm của trợ giảng, nên cần worker đang chạy và dùng chung giới hạn của chat:
+
+- Có tài liệu đã lưu trong kế hoạch: AI đọc đúng các tài liệu đó (không gửi kèm môn để tránh lỗi tài liệu khác môn).
+- Chưa chọn tài liệu: AI dùng giáo trình trong kho chung của môn.
+- Prompt được viết như yêu cầu giải thích khái niệm để worker không ẩn đáp án (worker ẩn đáp án với cụm như "tính đạo hàm", "giải bài").
+
+Thẻ AI đề xuất được người học chọn và sửa trước khi thêm. Đề luyện tập (5–15 câu) cho phép bỏ câu sai đề trước khi nộp; RPC `app_record_practice` tự chấm từ đáp án lưu kèm, giữ 50 lần gần nhất mỗi kế hoạch và ghi nhận ngày học. Câu sai có thể chuyển thành thẻ ôn. Cần migration `202612010001_practice_attempts.sql`.
+
 ## Lộ trình theo chương
 
 Tab **Học theo tiến trình** mở lộ trình môn học: chọn môn, xem 8 chương và các bài, bấm **Học tiếp** để vào bài đang dở. Bài sau chỉ mở khi mọi bài trước đã qua. Đề cương (tên chương, bài và mục tiêu) nằm trong [`course.ts`](../apps/web/src/core/course.ts); mã bài có dạng `calculus.c3.l1` và không nên đổi sau khi đã có tiến độ.
