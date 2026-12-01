@@ -111,8 +111,10 @@ COMPLEX_TOPIC = re.compile(
 
 
 VISUAL_REQUEST = re.compile(
-    r"biểu đồ|đồ thị(?:\s+hàm)?|vẽ\s+(?:hàm|đồ\s+thị|hình|sơ\s+đồ|minh\s+họa)|"
-    r"biểu\s+diễn\s+(?:vect(?:or|ơ)|trực\s+quan|hình\s+học|bằng\s+(?:đồ\s+thị|hình|sơ\s+đồ))|"
+    r"biểu đồ|đồ thị(?:\s+hàm)?|vẽ\s+(?:hàm|đồ\s+thị|hình|sơ\s+đồ|minh\s+họa|mặt|đường\s+đồng\s+mức|quỹ\s+đạo)|"
+    r"biểu\s+diễn\s+(?:vect(?:or|ơ)|trực\s+quan|hình\s+học|biến\s+đổi|bằng\s+(?:đồ\s+thị|hình|sơ\s+đồ))|"
+    r"đường\s+đồng\s+mức|mặt\s+(?:cong|3d)|điểm\s+yên\s+ngựa|biến\s+đổi\s+tuyến\s+tính|"
+    r"đường\s+cong\s+tham\s+số|quỹ\s+đạo|"
     r"phân tích lực|mặt phẳng nghiêng|line graph|line chart|sơ đồ|lưu đồ|diagram|flowchart|bar chart|learnstep-visual",
     re.I,
 )
@@ -173,6 +175,19 @@ PLOT_REQUEST = re.compile(
 VECTOR_REQUEST = re.compile(
     r"\b(?:sơ đồ\s+(?:vect(?:or|ơ)|lực)|phân tích lực|biểu diễn vect(?:or|ơ)|mặt phẳng nghiêng|"
     r"free[- ]body\s+diagram|vector\s+diagram)\b",
+    re.I,
+)
+CONTOUR_REQUEST = re.compile(
+    r"\b(?:đường\s+đồng\s+mức|mặt\s+(?:cong|3d|yên\s+ngựa)|điểm\s+yên\s+ngựa|trường\s+gradient|"
+    r"hàm\s+hai\s+biến|contour|surface\s*3d|level\s+curves?)\b",
+    re.I,
+)
+TRANSFORM_REQUEST = re.compile(
+    r"\b(?:biến\s+đổi\s+tuyến\s+tính|ma\s+trận\s+biến\s+đổi|hình\s+bình\s+hành\s+định\s+thức|transform2d)\b",
+    re.I,
+)
+PARAMETRIC_REQUEST = re.compile(
+    r"\b(?:đường\s+cong\s+tham\s+số|quỹ\s+đạo|ném\s+xiên|chuyển\s+động\s+tròn|dao\s+động\s+điều\s+hòa|parametric)\b",
     re.I,
 )
 ILLUSTRATION_REQUEST = re.compile(
@@ -657,26 +672,19 @@ def build_prompt(
     show_visual = wants_visual(question)
     if show_visual:
         visual_spec = (
-            "Nếu hình giúp giải thích, tạo một khối mã đóng mở bằng ```learnstep-visual chứa JSON hợp lệ (không dùng nhãn ```json). "
-            "Trong mọi chuỗi JSON chỉ dùng chữ thuần, tuyệt đối không dùng $, dấu gạch chéo ngược \\ hay Markdown. "
-            "Không nháp lại cấu trúc JSON dài dòng trong lúc suy nghĩ; xác định nhanh hàm hoặc vectơ cần vẽ rồi xuất thẳng khối ```learnstep-visual. "
-            "Chỉ biểu diễn đúng khái niệm, hàm số, vectơ và số liệu đang xét trong câu hỏi hoặc lượt trước; không tự bịa hàm khác. "
-            'Đồ thị hàm 1 biến: {"type":"plot","title":"...","xDomain":[-3,3],"functions":[{"expr":"<bieu_thuc_theo_x>","label":"f(x)"}]} '
-            '(tùy chọn "points":[{"x":1,"label":"A"}], "tangentAt":1 cho tiếp tuyến, "shade":{"from":0,"to":1} chỉ cho tích phân/diện tích; '
-            "expr là biểu thức toán thuần chỉ theo biến x với +, -, *, /, ^, sin, cos, sqrt, exp, ln; không chứa y hay LaTeX). "
-            'Vectơ Oxy / lực 2D: {"type":"vector","title":"...","grid":true,"vectors":[{"label":"v","x":0,"y":0,"dx":2,"dy":1,"tone":"primary"}]} '
-            '(vectơ tọa độ/gradient trên Oxy đặt grid=true và bỏ planeAngle, bodyLabel; phân tích lực mới đặt grid=false, "bodyLabel":"m", "planeAngle" theo độ). '
-            'Sơ đồ khái niệm: {"type":"concept","title":"...","center":"Khái niệm chính",'
-            '"items":[{"label":"Ý A","detail":"Quan hệ với ý chính"},{"label":"Ý B","detail":"Quan hệ với ý chính"}]}. '
-            'Biểu đồ thanh: {"type":"bar","title":"...","items":[{"label":"...","value":12}]}. '
-            'Sơ đồ quy trình: {"type":"flow","title":"...","steps":["Bước A","Bước B"]}. '
-            'Đồ thị theo trục số: {"type":"line","title":"...","xLabel":"x (m)","yLabel":"y (m)",'
-            '"points":[{"x":0,"y":0},{"x":1,"y":2},{"x":2,"y":4}]}. '
-            'Thẻ các bước: {"type":"steps","steps":[{"title":"Bước 1","body":"...","tone":"neutral|info|accent|warn"}],"loop":"..."}. '
-            'Thẻ chuỗi: {"type":"pipeline","nodes":[{"title":"...","subtitle":"...","tone":"neutral|info|accent"}]}. '
-            'Thẻ so sánh: {"type":"comparison","columns":[{"title":"...","tone":"accent|neutral","items":[{"label":"...","value":90,"display":"90%"}]}],"caption":"..."}. '
-            "Tối đa 8 mục, dùng số liệu được cung cấp hoặc ghi rõ số liệu minh họa trong phần văn bản. "
-            "Trích dẫn nguồn đặt bên ngoài khối JSON.\n"
+            "Nếu hình giúp giải thích, tạo một khối mã ```learnstep-visual chứa JSON hợp lệ (không dùng ```json). "
+            "Chỉ dùng chữ thuần trong JSON (không dùng $, \\ hay Markdown). Không nháp JSON khi suy nghĩ; xuất thẳng khối hình cho đúng hàm/số liệu đang xét. "
+            'plot 1 biến: {"type":"plot","title":"...","xDomain":[-3,3],"functions":[{"expr":"<bieu_thuc_x>","label":"f(x)"}],"params":[{"name":"a","min":-2,"max":2,"value":1}]} (params, tangentAt, points, shade tùy chọn; expr chỉ theo x). '
+            'vector Oxy/lực 2D: {"type":"vector","title":"...","grid":true,"vectors":[{"label":"v","x":0,"y":0,"dx":2,"dy":1,"tone":"primary"}]} (lực đặt grid=false,"bodyLabel":"m","planeAngle"). '
+            'contour 2D/3D (hàm 2 biến/gradient/yên ngựa): {"type":"contour","title":"...","expr":"<bieu_thuc_xy>","xDomain":[-3,3],"yDomain":[-3,3],"showGradientField":true,"points":[{"x":0,"y":0,"label":"A"}]}. '
+            'transform2d (biến đổi ma trận 2x2): {"type":"transform2d","title":"...","matrix":[[a,b],[c,d]],"showEigen":true,"vectors":[{"label":"u","dx":1,"dy":1}]}. '
+            'parametric (quỹ đạo theo t): {"type":"parametric","title":"...","xExpr":"<x_theo_t>","yExpr":"<y_theo_t>","tDomain":[0,6.28],"showVelocity":true}. '
+            'concept: {"type":"concept","title":"...","center":"...","items":[{"label":"...","detail":"..."}]}; '
+            'bar: {"type":"bar","title":"...","items":[{"label":"...","value":12}]}; '
+            'flow: {"type":"flow","title":"...","steps":["...","..."]}; '
+            'line: {"type":"line","title":"...","xLabel":"x","yLabel":"y","points":[{"x":0,"y":0},{"x":1,"y":2}]}; '
+            'steps/pipeline/comparison: {"type":"steps","steps":[{"title":"...","body":"...","tone":"info"}]}. '
+            "Tối đa 8 mục; trích dẫn nguồn đặt bên ngoài khối JSON.\n"
         )
         system += visual_spec
         system_for_budget += visual_spec
@@ -828,6 +836,22 @@ def build_prompt(
                 "Đặt khối sơ đồ trước ví dụ tính toán. Mặc định dùng ba nhánh riêng để nêu quan hệ với ý trung tâm; nếu người học yêu cầu số nhánh, dùng từ 1 đến 6. "
                 "Chỉ dùng chữ thuần trong JSON, không có LaTeX, dấu gạch chéo ngược hay Markdown. "
                 "Đặt công thức trong lời giải thích bên ngoài hình."
+            )
+        elif CONTOUR_REQUEST.search(question):
+            tutoring_question += (
+                ' Với hàm hai biến, mặt cong 3D, điểm yên ngựa hoặc trường gradient, bắt buộc xuất khối ```learnstep-visual dùng "type":"contour", '
+                'có "title", "expr" (biểu thức theo x và y bằng chữ thuần), "xDomain":[a,b], "yDomain":[c,d], '
+                '"showGradientField":true và tùy chọn "points":[{"x":0,"y":0,"label":"..."}].'
+            )
+        elif TRANSFORM_REQUEST.search(question):
+            tutoring_question += (
+                ' Với biến đổi tuyến tính trong R^2, bắt buộc xuất khối ```learnstep-visual dùng "type":"transform2d", '
+                'có "title", "matrix":[[a,b],[c,d]], "showEigen":true và tùy chọn "vectors":[{"label":"u","dx":1,"dy":1}].'
+            )
+        elif PARAMETRIC_REQUEST.search(question):
+            tutoring_question += (
+                ' Với đường cong tham số hoặc quỹ đạo chuyển động theo thời gian t, bắt buộc xuất khối ```learnstep-visual dùng "type":"parametric", '
+                'có "title", "xExpr", "yExpr" (biểu thức theo biến t), "tDomain":[t0,t1] và "showVelocity":true.'
             )
         elif VECTOR_REQUEST.search(question):
             tutoring_question += (
@@ -1006,7 +1030,7 @@ def _decode_visual_json(text):
     return None, None, None
 
 
-_VISUAL_TYPES = ("bar", "flow", "line", "concept", "plot", "vector")
+_VISUAL_TYPES = ("bar", "flow", "line", "concept", "plot", "vector", "contour", "transform2d", "parametric")
 _CARD_KINDS = ("steps", "pipeline", "comparison")
 
 
@@ -1032,7 +1056,7 @@ def close_visual_block(answer, question=""):
     start = re.search(r"(?m)^" + fence + languages + r"[ \t]*\r?\n", normalized)
     if not start and visual_requested:
         # Also wrap bare unfenced visual JSON objects emitted directly in prose.
-        bare = re.search(r"(?m)^[ \t]*(\{\s*\"(?:type|kind)\"\s*:\s*\"[a-z]+\"[\s\S]*)$", normalized)
+        bare = re.search(r"(?m)^[ \t]*(\{\s*\"(?:type|kind)\"\s*:\s*\"[a-z0-9]+\"[\s\S]*)$", normalized)
         if bare:
             stripped = bare.group(1)
             value, raw_json, orig_end = _decode_visual_json(stripped)

@@ -231,7 +231,8 @@ def test_wikipedia_langlinks_and_pageimages_resolve_verified_commons_diagrams(mo
     def respond(request):
         seen_requests.append(request)
         if request.url.host == "vi.wikipedia.org":
-            assert request.url.params["prop"] == "extracts|pageimages|langlinks"
+            assert request.url.params["prop"] == "extracts|pageimages|langlinks|images"
+            assert request.url.params["imlimit"] == "10"
             assert request.url.params["piprop"] == "name"
             assert request.url.params["lllang"] == "en"
             assert request.url.params["lllimit"] == "max"
@@ -245,7 +246,7 @@ def test_wikipedia_langlinks_and_pageimages_resolve_verified_commons_diagrams(mo
             }]}})
         if request.url.host == "en.wikipedia.org":
             assert request.url.params["titles"] == "Doppler effect"
-            assert request.url.params["prop"] == "pageimages"
+            assert request.url.params["prop"] == "pageimages|images"
             return httpx.Response(200, json={"query": {"pages": [{
                 "pageid": 20,
                 "title": "Doppler effect",
@@ -581,3 +582,109 @@ def test_commons_images_requires_all_core_keywords_for_two_word_topics():
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         images = web_search._commons_images(client, "Stokes theorem")
     assert [img["title"] for img in images] == ["Stokes_theorem_surface"]
+
+
+def test_illustration_filtering_rejects_portraits_and_prefers_svg_diagrams():
+    assert not web_search._is_biography_query("định luật II Newton")
+    assert web_search._is_biography_query("tiểu sử Isaac Newton")
+    assert web_search._is_generic_image_title("Isaac Newton portrait 1689.jpg", allow_portrait=False)
+    assert not web_search._is_generic_image_title("Isaac Newton portrait 1689.jpg", allow_portrait=True)
+
+    photo_item = web_search._commons_image_item(
+        {
+            "pageid": 101,
+            "title": "File:Wave_photo.jpg",
+            "imageinfo": [
+                {
+                    "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Wave_photo.jpg",
+                    "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Wave_photo.jpg/960px-Wave_photo.jpg",
+                    "mime": "image/jpeg",
+                    "width": 1600,
+                    "height": 900,
+                    "extmetadata": {
+                        "Artist": {"value": "Physics Author"},
+                        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+                    },
+                }
+            ],
+        }
+    )
+    svg_item = web_search._commons_image_item(
+        {
+            "pageid": 102,
+            "title": "File:Standing_wave_diagram.svg",
+            "imageinfo": [
+                {
+                    "url": "https://upload.wikimedia.org/wikipedia/commons/b/b2/Standing_wave_diagram.svg",
+                    "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b2/Standing_wave_diagram.svg/960px-Standing_wave_diagram.svg.png",
+                    "mime": "image/svg+xml",
+                    "width": 1200,
+                    "height": 700,
+                    "extmetadata": {
+                        "Artist": {"value": "Physics Author"},
+                        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+                    },
+                }
+            ],
+        }
+    )
+    assert photo_item is not None and svg_item is not None
+    assert svg_item["_score"] > photo_item["_score"]
+    merged = web_search._merge_images(sorted([photo_item, svg_item], key=lambda x: -x["_score"]), limit=2)
+    assert [item["title"] for item in merged] == ["Standing_wave_diagram", "Wave_photo"]
+    assert all("_score" not in item for item in merged)
+
+
+def test_commons_images_requests_960px_thumbnails_and_extracts_article_diagrams():
+    seen_widths = []
+
+    def respond(request):
+        if "iiurlwidth" in request.url.params:
+            seen_widths.append(request.url.params["iiurlwidth"])
+        return httpx.Response(
+            200,
+            json={
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 201,
+                            "title": "File:Maxwell_equations_diagram.svg",
+                            "imageinfo": [
+                                {
+                                    "url": "https://upload.wikimedia.org/wikipedia/commons/c/c3/Maxwell_equations_diagram.svg",
+                                    "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/Maxwell_equations_diagram.svg/960px-Maxwell_equations_diagram.svg.png",
+                                    "mime": "image/svg+xml",
+                                    "width": 1000,
+                                    "height": 650,
+                                    "extmetadata": {
+                                        "Artist": {"value": "EM Author"},
+                                        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                                        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        )
+
+    assert web_search._extract_article_diagram_files(
+        {
+            "images": [
+                {"title": "File:Commons-logo.svg"},
+                {"title": "File:Electric_field_diagram.svg"},
+                {"title": "File:Portrait_scientist.jpg"},
+            ]
+        },
+        "điện trường là gì",
+        allow_portrait=False,
+    ) == ["File:Electric_field_diagram.svg"]
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        images = web_search._commons_images(client, "Maxwell equations diagram")
+    assert seen_widths == ["960"]
+    assert len(images) == 1
+

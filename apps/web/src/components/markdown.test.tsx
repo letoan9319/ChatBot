@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Source, WebSource } from "@/core/types";
 import { pastedChatMath } from "./chat-math";
-import { parseChatVisual } from "./chat-visual";
+import { ChatVisual, parseChatVisual } from "./chat-visual";
 import { Markdown } from "./markdown";
 import { revealSegments } from "./streaming-answer";
 import { parseStudyCard } from "./study-card";
@@ -260,6 +260,88 @@ describe("chat visuals", () => {
     expect(noisyPlot).not.toBeNull();
     expect(noisyPlot?.type === "plot" ? noisyPlot.functions.length : 0).toBe(4);
     expect(noisyPlot?.type === "plot" ? noisyPlot.points?.length : 0).toBe(1);
+  });
+
+  it("parses and renders Level 1 interactive controls and Level 2 STEM visuals", () => {
+    const paramPlotSpec = parseChatVisual(
+      JSON.stringify({
+        type: "plot",
+        title: "Sóng điều hòa",
+        xDomain: [-3.14, 3.14],
+        functions: [{ expr: "a*sin(x)", label: "y = a sin(x)" }],
+        params: [{ name: "a", label: "Biên độ", min: -2, max: 2, value: 1, step: 0.5 }],
+      }),
+    );
+    expect(paramPlotSpec?.type).toBe("plot");
+    if (paramPlotSpec?.type === "plot") {
+      expect(paramPlotSpec.params).toHaveLength(1);
+      const html = renderToStaticMarkup(<ChatVisual visual={paramPlotSpec} />);
+      expect(html).toContain("Phóng to");
+      expect(html).toContain("Tải SVG");
+      expect(html).toContain("Tải PNG");
+      expect(html).toContain('type="range"');
+      expect(html).toContain("π");
+    }
+
+    const contourSpec = parseChatVisual(
+      JSON.stringify({
+        type: "contour",
+        title: "Đường đồng mức yên ngựa",
+        expr: "x^2 - y^2",
+        xDomain: [-2, 2],
+        yDomain: [-2, 2],
+        showGradientField: true,
+        points: [{ x: 1, y: 0.5, label: "P" }],
+      }),
+    );
+    expect(contourSpec?.type).toBe("contour");
+    if (contourSpec?.type === "contour") {
+      const html = renderToStaticMarkup(<ChatVisual visual={contourSpec} />);
+      expect(html).toContain("2D Đường đồng mức");
+      expect(html).toContain("3D Mặt cong");
+      expect(html).toContain('data-role="contour-2d"');
+      expect(html).toContain('data-role="gradient-arrow"');
+      expect(html).toContain('data-role="contour-point"');
+      expect(html).toContain("Tải SVG");
+      expect(html).toContain("Tải PNG");
+    }
+
+    const transformSpec = parseChatVisual(
+      JSON.stringify({
+        type: "transform2d",
+        title: "Biến đổi tuyến tính",
+        matrix: [
+          [2, 0],
+          [0, 3],
+        ],
+      }),
+    );
+    expect(transformSpec?.type).toBe("transform2d");
+    if (transformSpec?.type === "transform2d") {
+      const html = renderToStaticMarkup(<ChatVisual visual={transformSpec} />);
+      expect(html).toContain("det(A) = 6");
+      expect(html).toContain('data-role="transformed-grid"');
+      expect(html).toContain("Tải SVG");
+      expect(html).toContain("Tải PNG");
+    }
+
+    const parametricSpec = parseChatVisual(
+      JSON.stringify({
+        type: "parametric",
+        title: "Quỹ đạo ném xiên",
+        xExpr: "10*t",
+        yExpr: "10*t - 4.9*t^2",
+        tDomain: [0, 2],
+      }),
+    );
+    expect(parametricSpec?.type).toBe("parametric");
+    if (parametricSpec?.type === "parametric") {
+      const html = renderToStaticMarkup(<ChatVisual visual={parametricSpec} />);
+      expect(html).toContain('data-role="parametric-particle"');
+      expect(html).toContain('data-role="velocity-vector"');
+      expect(html).toContain("Tải SVG");
+      expect(html).toContain("Tải PNG");
+    }
   });
 });
 

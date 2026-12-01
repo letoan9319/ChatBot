@@ -77,6 +77,11 @@ const location = (source: Source) =>
 const ignoreReveal = () => {};
 const WIKIMEDIA_IMAGE_URL = /^https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\//;
 
+function highResWikimediaUrl(url: string): string {
+  if (!WIKIMEDIA_IMAGE_URL.test(url)) return url;
+  return url.replace(/\/thumb\/(.+?)\/\d+px-([^/]+)$/, "/thumb/$1/1280px-$2");
+}
+
 export function StudyWorkspace({ userId, username, permissions, initialAvatar, initialConversationId = null, initialLibrary = null, initialWelcome = false }: {
   userId: string;
   username: string;
@@ -117,6 +122,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const [chatSubject, setChatSubject] = useState<Subject | "">("");
   const [failedImages, setFailedImages] = useState<Record<string, true>>({});
   const [previewImage, setPreviewImage] = useState<WebSource | null>(null);
+  const [previewFallback, setPreviewFallback] = useState(false);
   const previewReturnFocus = useRef<HTMLElement | null>(null);
   const previewCloseButton = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState("");
@@ -292,6 +298,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
 
   const closePreviewImage = useCallback(() => {
     setPreviewImage(null);
+    setPreviewFallback(false);
     const opener = previewReturnFocus.current;
     previewReturnFocus.current = null;
     requestAnimationFrame(() => {
@@ -891,6 +898,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                                 aria-label={`Phóng to ảnh minh họa: ${item.title}`}
                                 onClick={(event) => {
                                   previewReturnFocus.current = event.currentTarget;
+                                  setPreviewFallback(false);
                                   setPreviewImage(item);
                                 }}
                               >
@@ -1128,11 +1136,16 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               <div className={styles.lightboxStage}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={previewImage.thumbnail}
+                  src={previewFallback || !previewImage.thumbnail ? previewImage.thumbnail : highResWikimediaUrl(previewImage.thumbnail)}
                   alt={previewImage.title}
                   referrerPolicy="no-referrer"
                   onError={() => {
                     if (previewImage.thumbnail) {
+                      const hdUrl = highResWikimediaUrl(previewImage.thumbnail);
+                      if (!previewFallback && hdUrl !== previewImage.thumbnail) {
+                        setPreviewFallback(true);
+                        return;
+                      }
                       const failedUrl = previewImage.thumbnail;
                       setFailedImages((previous) => (previous[failedUrl] ? previous : { ...previous, [failedUrl]: true }));
                     }

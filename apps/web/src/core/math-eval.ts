@@ -157,7 +157,7 @@ export function normalizeMathExpr(raw: string): string {
 
 type Token =
   | { kind: "number"; value: number }
-  | { kind: "var" }
+  | { kind: "var"; name: string }
   | { kind: "const"; value: number }
   | { kind: "func"; name: string }
   | { kind: "op"; op: "+" | "-" | "*" | "/" | "^" }
@@ -186,7 +186,7 @@ function needsImplicitMul(prev: Token, next: Token): boolean {
   return false;
 }
 
-function tokenize(source: string): Token[] | null {
+function tokenize(source: string, allowedVars: ReadonlySet<string>): Token[] | null {
   if (!source || source.length > MAX_NORMALIZED_LENGTH) return null;
   const rawTokens: Token[] = [];
   let i = 0;
@@ -227,8 +227,8 @@ function tokenize(source: string): Token[] | null {
         i++;
       }
       const ident = source.slice(start, i).toLowerCase();
-      if (ident === "x") {
-        rawTokens.push({ kind: "var" });
+      if (allowedVars.has(ident)) {
+        rawTokens.push({ kind: "var", name: ident });
       } else if (Object.prototype.hasOwnProperty.call(CONSTANTS, ident)) {
         rawTokens.push({ kind: "const", value: CONSTANTS[ident] });
       } else if (Object.prototype.hasOwnProperty.call(FUNCTIONS, ident)) {
@@ -268,7 +268,7 @@ function tokenize(source: string): Token[] | null {
 
 type AstNode =
   | { type: "num"; value: number }
-  | { type: "var" }
+  | { type: "var"; name: string }
   | { type: "neg"; expr: AstNode }
   | { type: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: AstNode; right: AstNode }
   | { type: "call"; fn: MathFn; arg: AstNode };
@@ -355,7 +355,7 @@ function parseTokens(tokens: Token[]): AstNode | null {
     }
     if (tok.kind === "var") {
       consume();
-      return { type: "var" };
+      return { type: "var", name: tok.name };
     }
     if (tok.kind === "func") {
       consume();
@@ -386,19 +386,19 @@ function parseTokens(tokens: Token[]): AstNode | null {
   return root;
 }
 
-function evalAst(node: AstNode, x: number): number {
+function evalAst(node: AstNode, env: Record<string, number>): number {
   switch (node.type) {
     case "num":
       return node.value;
     case "var":
-      return x;
+      return env[node.name] ?? Number.NaN;
     case "neg":
-      return -evalAst(node.expr, x);
+      return -evalAst(node.expr, env);
     case "call":
-      return node.fn(evalAst(node.arg, x));
+      return node.fn(evalAst(node.arg, env));
     case "bin": {
-      const l = evalAst(node.left, x);
-      const r = evalAst(node.right, x);
+      const l = evalAst(node.left, env);
+      const r = evalAst(node.right, env);
       switch (node.op) {
         case "+":
           return l + r;
@@ -415,22 +415,139 @@ function evalAst(node: AstNode, x: number): number {
   }
 }
 
-export function compileMathExpr(raw: string): MathFn | null {
+function compileAst(raw: string, baseVars: string[], paramNames: string[], stripPrefixRe?: RegExp): AstNode | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_EXPR_LENGTH) {
     return null;
   }
-  const normalized = normalizeMathExpr(raw);
+  const trimmed = stripPrefixRe ? raw.trim().replace(stripPrefixRe, "").trim() : raw;
+  const normalized = normalizeMathExpr(trimmed);
   if (!normalized) return null;
-  const tokens = tokenize(normalized);
+  const allowedVars = new Set<string>(baseVars.map((v) => v.toLowerCase()));
+  for (const name of paramNames) {
+    const clean = name.trim().toLowerCase();
+    if (/^[a-z][a-z0-9_]*$/.test(clean) && !Object.prototype.hasOwnProperty.call(CONSTANTS, clean) && !Object.prototype.hasOwnProperty.call(FUNCTIONS, clean)) {
+      allowedVars.add(clean);
+    }
+  }
+  const tokens = tokenize(normalized, allowedVars);
   if (!tokens) return null;
-  const ast = parseTokens(tokens);
-  if (!ast) return null;
+  return parseTokens(tokens);
+}
 
+export function compileMathExpr(raw: string): MathFn | null {
+  const ast = compileAst(raw, ["x"], []);
+  if (!ast) return null;
   return (x: number) => {
     if (!Number.isFinite(x)) return Number.NaN;
-    const value = evalAst(ast, x);
+    const value = evalAst(ast, { x });
     return Number.isFinite(value) ? value : Number.NaN;
   };
+}
+
+export type ParameterizedMathFn = (x: number, params?: Record<string, number>) => number;
+export type MathFn2D = (x: number, y: number, params?: Record<string, number>) => number;
+
+export function compileParameterizedExpr(raw: string, paramNames: string[] = []): ParameterizedMathFn | null {
+  const ast = compileAst(raw, ["x"], paramNames);
+  if (!ast) return null;
+  const normalizedKeys = paramNames.map((n) => n.trim().toLowerCase());
+  return (x: number, params?: Record<string, number>) => {
+    if (!Number.isFinite(x)) return Number.NaN;
+    const env: Record<string, number> = { x };
+    if (params) {
+      for (const key of normalizedKeys) {
+        const val = params[key] ?? params[Object.keys(params).find((k) => k.toLowerCase() === key) ?? ""];
+        env[key] = typeof val === "number" && Number.isFinite(val) ? val : 0;
+      }
+    }
+    const value = evalAst(ast, env);
+    return Number.isFinite(value) ? value : Number.NaN;
+  };
+}
+
+export function compileMathExpr2D(raw: string, paramNames: string[] = []): MathFn2D | null {
+  const ast = compileAst(raw, ["x", "y"], paramNames, /^(?:z|f\s*\(\s*x\s*,\s*y\s*\)|g\s*\(\s*x\s*,\s*y\s*\))\s*=\s*/i);
+  if (!ast) return null;
+  const normalizedKeys = paramNames.map((n) => n.trim().toLowerCase());
+  return (x: number, y: number, params?: Record<string, number>) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return Number.NaN;
+    const env: Record<string, number> = { x, y };
+    if (params) {
+      for (const key of normalizedKeys) {
+        const val = params[key] ?? params[Object.keys(params).find((k) => k.toLowerCase() === key) ?? ""];
+        env[key] = typeof val === "number" && Number.isFinite(val) ? val : 0;
+      }
+    }
+    const value = evalAst(ast, env);
+    return Number.isFinite(value) ? value : Number.NaN;
+  };
+}
+
+export function compileParametricExpr(raw: string, paramNames: string[] = []): ParameterizedMathFn | null {
+  const ast = compileAst(raw, ["t"], paramNames, /^(?:[xy](?:\s*\(\s*t\s*\))?)\s*=\s*/i);
+  if (!ast) return null;
+  const normalizedKeys = paramNames.map((n) => n.trim().toLowerCase());
+  return (t: number, params?: Record<string, number>) => {
+    if (!Number.isFinite(t)) return Number.NaN;
+    const env: Record<string, number> = { t };
+    if (params) {
+      for (const key of normalizedKeys) {
+        const val = params[key] ?? params[Object.keys(params).find((k) => k.toLowerCase() === key) ?? ""];
+        env[key] = typeof val === "number" && Number.isFinite(val) ? val : 0;
+      }
+    }
+    const value = evalAst(ast, env);
+    return Number.isFinite(value) ? value : Number.NaN;
+  };
+}
+
+export function numericGradient2D(
+  fn: MathFn2D,
+  x: number,
+  y: number,
+  params?: Record<string, number>,
+): { fx: number; fy: number } {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { fx: Number.NaN, fy: Number.NaN };
+  const hx = Math.max(1e-4, Math.abs(x) * 1e-4);
+  const hy = Math.max(1e-4, Math.abs(y) * 1e-4);
+  const fx = (fn(x + hx, y, params) - fn(x - hx, y, params)) / (2 * hx);
+  const fy = (fn(x, y + hy, params) - fn(x, y - hy, params)) / (2 * hy);
+  return {
+    fx: Number.isFinite(fx) ? fx : Number.NaN,
+    fy: Number.isFinite(fy) ? fy : Number.NaN,
+  };
+}
+
+export function hasTrigFunction(expr: string): boolean {
+  return /(?:^|[^a-zA-Z])(?:sin|cos|tan|cot|tg|cotg)\s*[({]/i.test(expr);
+}
+
+export function piTicks(min: number, max: number): Array<{ value: number; label: string }> {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [];
+  const span = max - min;
+  if (span > 6 * Math.PI + 1e-6 || span < Math.PI * 0.45) return [];
+  const halfPi = Math.PI / 2;
+  const kMin = Math.ceil((min - 1e-7) / halfPi);
+  const kMax = Math.floor((max + 1e-7) / halfPi);
+  const count = kMax - kMin + 1;
+  const stepMultiple = count > 9 ? 2 : 1;
+  const ticks: Array<{ value: number; label: string }> = [];
+  for (let k = kMin; k <= kMax; k++) {
+    if (stepMultiple === 2 && Math.abs(k) % 2 === 1) continue;
+    const value = k * halfPi;
+    let label: string;
+    if (k === 0) label = "0";
+    else if (k === 1) label = "π/2";
+    else if (k === -1) label = "-π/2";
+    else if (k % 2 === 0) {
+      const m = k / 2;
+      label = m === 1 ? "π" : m === -1 ? "-π" : `${m}π`;
+    } else {
+      label = `${k}π/2`;
+    }
+    ticks.push({ value, label });
+  }
+  return ticks;
 }
 
 export function numericDerivative(fn: MathFn, x: number, h?: number): number {

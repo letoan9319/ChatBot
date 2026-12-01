@@ -113,6 +113,21 @@ _GENERIC_IMAGE_PHRASES = (
     "semi protection", "coat of arms", "flag of", "symbol support",
     "symbol question", "merge arrows", "split arrows",
 )
+_PORTRAIT_OR_PHOTO_TERMS = frozenset({
+    "portrait", "bust", "statue", "signature", "grave", "tomb", "stamp",
+    "coin", "medal", "monument", "headshot", "engraving", "painting",
+    "memorial", "plaque", "autograph", "funeral", "birthplace",
+})
+_SCHEMATIC_FILENAME_HINTS = frozenset({
+    "diagram", "graph", "plot", "vector", "field", "curve", "wave",
+    "force", "circuit", "lens", "saddle", "gradient", "matrix", "tangent",
+    "integral", "derivative", "pendulum", "oscillator", "trajectory",
+    "contour", "eigen", "transform",
+})
+_BIOGRAPHY_QUERY_RE = re.compile(
+    r"\b(?:tiểu\s+sử|nhà\s+(?:toán\s+học|vật\s+lý|khoa\s+học)|ai\s+là|cuộc\s+đời|biography|who\s+is)\b",
+    re.IGNORECASE,
+)
 _IMAGE_STOPWORDS = frozenset({
     "diagram", "image", "illustration", "picture", "photo", "figure", "graph",
     "hình", "ảnh", "minh", "họa", "là", "gì", "của", "và", "về", "trong", "cho",
@@ -331,7 +346,7 @@ def _openalex(http, terms):
     return sources
 
 
-def _is_generic_image_title(raw_title):
+def _is_generic_image_title(raw_title, *, allow_portrait=False):
     name = _plain(raw_title).removeprefix("File:")
     stem = name.rsplit(".", 1)[0]
     normalized = re.sub(r"[\W_]+", " ", stem.casefold()).strip()
@@ -340,7 +355,34 @@ def _is_generic_image_title(raw_title):
     tokens = set(normalized.split())
     if tokens & _GENERIC_IMAGE_TOKENS:
         return True
+    if not allow_portrait and (tokens & _PORTRAIT_OR_PHOTO_TERMS):
+        return True
     return any(phrase in normalized for phrase in _GENERIC_IMAGE_PHRASES)
+
+
+def _is_biography_query(text):
+    return bool(_BIOGRAPHY_QUERY_RE.search(text or ""))
+
+
+def _extract_article_diagram_files(page, topic_text, *, allow_portrait=False):
+    target_tokens = set(_topic_tokens(_clean_image_terms(topic_text)))
+    collected = []
+    for entry in page.get("images") or []:
+        if not isinstance(entry, dict):
+            continue
+        raw = _plain(entry.get("title"))
+        if not raw:
+            continue
+        file_title = raw if raw.startswith("File:") else f"File:{raw}"
+        ext = file_title.rsplit(".", 1)[-1].casefold() if "." in file_title else ""
+        if ext not in ("svg", "png", "jpg", "jpeg", "webp"):
+            continue
+        if _is_generic_image_title(file_title, allow_portrait=allow_portrait):
+            continue
+        name_tokens = set(_topic_tokens(file_title.removeprefix("File:")))
+        if (target_tokens & name_tokens) or (name_tokens & _SCHEMATIC_FILENAME_HINTS):
+            collected.append(file_title)
+    return collected
 
 
 def _normalize_license(license_name, license_url):
@@ -378,12 +420,13 @@ def _valid_http_url(url):
 
 
 def _wikipedia_query(http, terms, *, host="https://vi.wikipedia.org", topic_hint=""):
+    allow_portrait = _is_biography_query(topic_hint or terms)
     response = http.get(host + "/w/api.php", params={
         "action": "query", "format": "json", "formatversion": 2,
         "generator": "search", "gsrsearch": terms, "gsrnamespace": 0, "gsrlimit": 4,
-        "prop": "extracts|pageimages|langlinks",
+        "prop": "extracts|pageimages|langlinks|images",
         "exintro": 1, "explaintext": 1, "exchars": 900, "exlimit": "max",
-        "piprop": "name", "lllang": "en", "lllimit": "max",
+        "piprop": "name", "lllang": "en", "lllimit": "max", "imlimit": 10,
     })
     response.raise_for_status()
     data = response.json()
@@ -411,10 +454,13 @@ def _wikipedia_query(http, terms, *, host="https://vi.wikipedia.org", topic_hint
     for page in _select_illustration_wiki_pages(ordered_pages, topic_hint or terms):
         title = _plain(page.get("title"))
         page_image = _plain(page.get("pageimage"))
+        candidate_files = []
         if page_image:
-            file_title = page_image if page_image.startswith("File:") else f"File:{page_image}"
+            candidate_files.append(page_image if page_image.startswith("File:") else f"File:{page_image}")
+        candidate_files.extend(_extract_article_diagram_files(page, topic_hint or terms, allow_portrait=allow_portrait))
+        for file_title in candidate_files:
             key = file_title.casefold()
-            if key not in seen_files and not _is_generic_image_title(file_title):
+            if key not in seen_files and not _is_generic_image_title(file_title, allow_portrait=allow_portrait):
                 seen_files.add(key)
                 page_images.append(file_title)
         for link in page.get("langlinks") or []:
@@ -435,14 +481,14 @@ def _wikipedia(http, terms, *, host="https://vi.wikipedia.org"):
     return sources
 
 
-def _wikipedia_pageimages_by_titles(http, titles, *, host="https://en.wikipedia.org"):
+def _wikipedia_pageimages_by_titles(http, titles, *, host="https://en.wikipedia.org", allow_portrait=False):
     cleaned = [title for title in dict.fromkeys(_plain(t) for t in titles if t) if title][:3]
     if not cleaned:
         return []
     response = http.get(host + "/w/api.php", params={
         "action": "query", "format": "json", "formatversion": 2,
         "titles": "|".join(cleaned), "redirects": 1,
-        "prop": "pageimages", "piprop": "name",
+        "prop": "pageimages|images", "piprop": "name", "imlimit": 10,
     }, timeout=4)
     response.raise_for_status()
     data = response.json()
@@ -451,14 +497,16 @@ def _wikipedia_pageimages_by_titles(http, titles, *, host="https://en.wikipedia.
     files = []
     seen = set()
     for page in data.get("query", {}).get("pages", []):
+        candidate_files = []
         name = _plain(page.get("pageimage"))
-        if not name:
-            continue
-        file_title = name if name.startswith("File:") else f"File:{name}"
-        key = file_title.casefold()
-        if key not in seen and not _is_generic_image_title(file_title):
-            seen.add(key)
-            files.append(file_title)
+        if name:
+            candidate_files.append(name if name.startswith("File:") else f"File:{name}")
+        candidate_files.extend(_extract_article_diagram_files(page, " ".join(cleaned), allow_portrait=allow_portrait))
+        for file_title in candidate_files:
+            key = file_title.casefold()
+            if key not in seen and not _is_generic_image_title(file_title, allow_portrait=allow_portrait):
+                seen.add(key)
+                files.append(file_title)
     return files
 
 
@@ -527,7 +575,31 @@ def _clean_image_terms(text):
 extract_topic_phrase = _clean_image_terms
 
 
-def _commons_image_item(page, *, require_keywords=None):
+def _score_illustration_item(raw_title, width, height, target_keywords):
+    name = _plain(raw_title).removeprefix("File:")
+    ext = name.rsplit(".", 1)[-1].casefold() if "." in name else ""
+    score = 0
+    if ext == "svg":
+        score += 4
+    elif ext == "png":
+        score += 2
+    title_words = set(_topic_tokens(name))
+    if target_keywords:
+        score += 3 * len(target_keywords & title_words)
+    if title_words & _SCHEMATIC_FILENAME_HINTS:
+        score += 2
+    if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+        ratio = width / height
+        if 0.55 <= ratio <= 2.4:
+            score += 1
+        elif ratio < 0.35 or ratio > 3.5:
+            score -= 2
+        if min(width, height) >= 300:
+            score += 1
+    return score
+
+
+def _commons_image_item(page, *, require_keywords=None, allow_portrait=False, rank_keywords=None):
     if not isinstance(page, dict) or page.get("missing"):
         return None
     info = next(iter(page.get("imageinfo", [])), {})
@@ -538,7 +610,7 @@ def _commons_image_item(page, *, require_keywords=None):
     if (isinstance(width, int) and width < 120) or (isinstance(height, int) and height < 120):
         return None
     raw_title = _plain(page.get("title"))
-    if _is_generic_image_title(raw_title):
+    if _is_generic_image_title(raw_title, allow_portrait=allow_portrait):
         return None
     title = raw_title.removeprefix("File:").rsplit(".", 1)[0]
     if require_keywords is not None:
@@ -571,6 +643,7 @@ def _commons_image_item(page, *, require_keywords=None):
         return None
     if not _WIKIMEDIA_THUMB_RE.fullmatch(thumbnail):
         return None
+    score_keywords = rank_keywords if rank_keywords is not None else (require_keywords or set())
     return {
         "kind": "image",
         "label": "I1",
@@ -580,6 +653,7 @@ def _commons_image_item(page, *, require_keywords=None):
         "creator": creator[:250],
         "license_name": license_name[:50],
         "license_url": license_url,
+        "_score": _score_illustration_item(raw_title, width, height, score_keywords),
     }
 
 
@@ -595,13 +669,13 @@ def _merge_images(*groups, limit=2):
                 continue
             seen_urls.add(url)
             seen_thumbs.add(thumb)
-            merged.append({**item, "label": f"I{len(merged) + 1}"})
+            merged.append({**{k: v for k, v in item.items() if k != "_score"}, "label": f"I{len(merged) + 1}"})
             if len(merged) == limit:
                 return merged
     return merged
 
 
-def _resolve_commons_files(http, file_titles):
+def _resolve_commons_files(http, file_titles, *, allow_portrait=False, target_keywords=None):
     normalized = []
     seen = set()
     for raw in file_titles or ():
@@ -610,7 +684,7 @@ def _resolve_commons_files(http, file_titles):
             continue
         title = cleaned if cleaned.startswith("File:") else f"File:{cleaned}"
         key = title.casefold()
-        if key in seen or _is_generic_image_title(title):
+        if key in seen or _is_generic_image_title(title, allow_portrait=allow_portrait):
             continue
         seen.add(key)
         normalized.append(title)
@@ -621,7 +695,7 @@ def _resolve_commons_files(http, file_titles):
     result = http.get("https://commons.wikimedia.org/w/api.php", params={
         "action": "query", "format": "json", "formatversion": 2,
         "titles": "|".join(normalized), "redirects": 1,
-        "prop": "imageinfo", "iiprop": "url|extmetadata|dimensions", "iiurlwidth": 640,
+        "prop": "imageinfo", "iiprop": "url|extmetadata|dimensions", "iiurlwidth": 960,
         "iiextmetadatafilter": "Artist|LicenseShortName|LicenseUrl",
     }, timeout=4)
     result.raise_for_status()
@@ -633,14 +707,20 @@ def _resolve_commons_files(http, file_titles):
         key=lambda item: order.get(_plain(item.get("title")).replace("_", " ").casefold(), len(order)),
     )
     images = []
-    for page in pages:
-        item = _commons_image_item(page, require_keywords=None)
+    for idx, page in enumerate(pages):
+        item = _commons_image_item(
+            page,
+            require_keywords=None,
+            allow_portrait=allow_portrait,
+            rank_keywords=target_keywords or set(),
+        )
         if item:
-            images.append(item)
-    return _merge_images(images, limit=2)
+            images.append((idx, item))
+    images.sort(key=lambda pair: (-pair[1].get("_score", 0), pair[0]))
+    return _merge_images([item for _, item in images], limit=2)
 
 
-def _commons_images(http, terms, *, extra_queries=()):
+def _commons_images(http, terms, *, extra_queries=(), allow_portrait=False):
     queries = []
     seen_queries = set()
     for candidate in (*extra_queries, terms):
@@ -657,16 +737,17 @@ def _commons_images(http, terms, *, extra_queries=()):
         result = http.get("https://commons.wikimedia.org/w/api.php", params={
             "action": "query", "format": "json", "formatversion": 2,
             "generator": "search", "gsrsearch": query, "gsrnamespace": 6, "gsrlimit": 8,
-            "prop": "imageinfo", "iiprop": "url|extmetadata|dimensions", "iiurlwidth": 640,
+            "prop": "imageinfo", "iiprop": "url|extmetadata|dimensions", "iiurlwidth": 960,
             "iiextmetadatafilter": "Artist|LicenseShortName|LicenseUrl",
         }, timeout=5)
         result.raise_for_status()
         found = []
-        for page in sorted(result.json().get("query", {}).get("pages", []), key=lambda item: item.get("index", 0)):
-            item = _commons_image_item(page, require_keywords=keywords)
+        for idx, page in enumerate(sorted(result.json().get("query", {}).get("pages", []), key=lambda item: item.get("index", 0))):
+            item = _commons_image_item(page, require_keywords=keywords, allow_portrait=allow_portrait)
             if item:
-                found.append(item)
-        images = _merge_images(images, found, limit=2)
+                found.append((idx, item))
+        found.sort(key=lambda pair: (-pair[1].get("_score", 0), pair[0]))
+        images = _merge_images(images, [item for _, item in found], limit=2)
         if len(images) == 2:
             break
     return images
@@ -765,6 +846,8 @@ def _searxng_images(http, base_url, terms):
 def _collect_illustrations(
     http, image_terms, *, searxng_url="", pageimages=(), en_titles=(), lookup_wiki=True, subject_label="",
 ):
+    allow_portrait = _is_biography_query(image_terms)
+    target_keywords = set(_topic_tokens(image_terms))
     files = list(pageimages)
     titles = list(en_titles)
     if lookup_wiki:
@@ -788,14 +871,28 @@ def _collect_illustrations(
                 titles.extend(en_found)
     if titles and len(files) < 2:
         with suppress(httpx.HTTPError, ValueError):
-            files.extend(_wikipedia_pageimages_by_titles(http, titles, host="https://en.wikipedia.org"))
+            files.extend(
+                _wikipedia_pageimages_by_titles(
+                    http, titles, host="https://en.wikipedia.org", allow_portrait=allow_portrait,
+                )
+            )
     images = []
     if files:
         with suppress(httpx.HTTPError, ValueError, TypeError, AttributeError):
-            images = _merge_images(images, _resolve_commons_files(http, files), limit=2)
+            images = _merge_images(
+                images,
+                _resolve_commons_files(
+                    http, files, allow_portrait=allow_portrait, target_keywords=target_keywords,
+                ),
+                limit=2,
+            )
     if len(images) < 2:
         with suppress(httpx.HTTPError, ValueError, TypeError, AttributeError):
-            images = _merge_images(images, _commons_images(http, image_terms, extra_queries=titles), limit=2)
+            images = _merge_images(
+                images,
+                _commons_images(http, image_terms, extra_queries=titles, allow_portrait=allow_portrait),
+                limit=2,
+            )
     if len(images) < 2 and searxng_url:
         sx_terms = titles[0] if titles else image_terms
         with suppress(httpx.HTTPError, ValueError, TypeError, AttributeError):

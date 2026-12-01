@@ -586,6 +586,42 @@ def test_plot_and_vector_visual_requests_prompt_and_close_visual_block():
     assert repaired_unfenced.startswith(fence + "learnstep-visual\n")
     assert repaired_unfenced.endswith("\n" + fence + "\n\nGiải thích đồ thị.")
 
+    contour_msgs, _ = build_prompt(
+        "Vẽ đường đồng mức và trường gradient của f(x, y) = x^2 - y^2",
+        [],
+        [],
+        len,
+        mode="library",
+    )
+    assert '"type":"contour"' in contour_msgs[0]["content"]
+
+    transform_msgs, _ = build_prompt(
+        "Biểu diễn biến đổi tuyến tính của ma trận A = [[2,1],[0,1]]",
+        [],
+        [],
+        len,
+        mode="library",
+    )
+    assert '"type":"transform2d"' in transform_msgs[0]["content"]
+
+    parametric_msgs, _ = build_prompt(
+        "Vẽ quỹ đạo ném xiên theo tham số t",
+        [],
+        [],
+        len,
+        mode="library",
+    )
+    assert '"type":"parametric"' in parametric_msgs[0]["content"]
+
+    for block in (
+        '{"type":"contour","title":"Contour","expr":"x^2 - y^2","xDomain":[-2,2],"yDomain":[-2,2]}',
+        '{"type":"transform2d","title":"Bien doi","matrix":[[2,0],[0,1]]}',
+        '{"type":"parametric","title":"Quy dao","xExpr":"10*t","yExpr":"10*t - 4.9*t^2","tDomain":[0,2]}',
+    ):
+        repaired_adv = close_visual_block(block, "Vẽ hình minh họa")
+        assert repaired_adv.startswith(fence + "learnstep-visual\n")
+        assert repaired_adv.endswith("\n" + fence)
+
 
 def test_natural_student_attempts_sliding_query_rewriting_and_conversation_window():
     from study_worker.rag import contextualize_search_question

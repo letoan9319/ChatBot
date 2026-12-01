@@ -1,14 +1,45 @@
 "use client";
 
-import { useId, useMemo, useState, type PointerEvent } from "react";
+import { useId, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import {
-  compileMathExpr,
+  compileParameterizedExpr,
+  hasTrigFunction,
   niceTicks,
   numericDerivative,
+  piTicks,
   sampleFunctionPlot,
   type MathFn,
 } from "@/core/math-eval";
+import {
+  ContourPlot,
+  ParametricPlot,
+  parseContourVisual,
+  parseParametricVisual,
+  parseTransform2DVisual,
+  Transform2DDiagram,
+  type ContourVisual,
+  type ParametricVisual,
+  type Transform2DVisual,
+} from "./chat-visual-advanced";
+import {
+  buildInitialParamState,
+  clamp,
+  cleanExprText,
+  cleanShortText,
+  DEFAULT_PLOT_TONES,
+  DEFAULT_VECTOR_TONES,
+  formatCompact,
+  normalizeTone,
+  parseDomain,
+  parseVisualParams,
+  readFiniteNum,
+  shortText,
+  type VisualParamSpec,
+  type VisualTone,
+} from "./chat-visual-shared";
 import styles from "./chat-visual.module.css";
+
+export type { VisualTone, VisualParamSpec, ContourVisual, Transform2DVisual, ParametricVisual };
 
 type Bar = { label: string; value: number };
 type Point = { x: number; y: number };
@@ -16,8 +47,6 @@ type Line = { type: "line"; title: string; xLabel: string; yLabel: string; point
 
 type ConceptItem = { label: string; detail: string };
 type Concept = { type: "concept"; title: string; center: string; items: ConceptItem[] };
-
-export type VisualTone = "primary" | "secondary" | "info" | "warn" | "neutral";
 
 export type PlotFunctionSpec = {
   expr: string;
@@ -48,6 +77,7 @@ export type PlotVisual = {
   shade?: PlotShadeSpec;
   tangentAt?: number;
   points?: PlotMarkerSpec[];
+  params?: VisualParamSpec[];
 };
 
 export type VectorItem = {
@@ -74,65 +104,10 @@ export type Visual =
   | Line
   | Concept
   | PlotVisual
-  | VectorVisual;
-
-const DEFAULT_PLOT_TONES: VisualTone[] = ["primary", "secondary", "info"];
-const DEFAULT_VECTOR_TONES: VisualTone[] = ["primary", "info", "warn", "secondary", "neutral"];
-
-const MAX_RAW_TEXT_LENGTH = 360;
-const MAX_DISPLAY_TEXT_LENGTH = 140;
-
-const shortText = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.trim().length <= MAX_RAW_TEXT_LENGTH;
-
-function clampLabel(text: string): string {
-  return text.length <= MAX_DISPLAY_TEXT_LENGTH ? text : text.slice(0, MAX_DISPLAY_TEXT_LENGTH - 1).trimEnd() + "…";
-}
-
-function cleanVisualText(value: string): string {
-  return value
-    .replace(/\t(ext)\{([^}]*)\}/g, "$2")
-    .replace(/\t(anh?)(?=\s*[({])/g, "t$1")
-    .replace(/\\(?:overrightarrow|overarrow|vec)\{([^}]*)\}/g, "$1")
-    .replace(/\\(?:text|mathrm|operatorname|mathbf)\{([^}]*)\}/g, "$1")
-    .replace(/\^\{\s*\\circ\s*\}|\^\\circ|\\circ\b/g, "\u00b0")
-    .replace(/\\(arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sqrt|cbrt|abs|exp|ln|log)\b/g, "$1")
-    .replace(/\\cdot\b/g, "\u00b7")
-    .replace(/\\times\b/g, "\u00d7")
-    .replace(/\\alpha\b/g, "\u03b1")
-    .replace(/\\beta\b/g, "\u03b2")
-    .replace(/\\theta\b/g, "\u03b8")
-    .replace(/\\phi\b/g, "\u03c6")
-    .replace(/\\mu\b/g, "\u03bc")
-    .replace(/\\pi\b/g, "\u03c0")
-    .replace(/\\Delta\b/g, "\u0394")
-    .replace(/\\omega\b/g, "\u03c9")
-    .replace(/\\lambda\b/g, "\u03bb")
-    .replace(/\\nabla\b/g, "\u2207")
-    .replace(/\\partial\b/g, "\u2202")
-    .replace(/\\infty\b/g, "\u221e")
-    .replace(/_\{([^}]+)\}/g, "_$1")
-    .replace(/\^\{([^}]+)\}/g, "^$1")
-    .replace(/\\\(|\\\)/g, "")
-    .replace(/\$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function cleanShortText(value: unknown): string | undefined {
-  if (!shortText(value)) return undefined;
-  const cleaned = cleanVisualText(value);
-  return cleaned.length > 0 ? clampLabel(cleaned) : undefined;
-}
-
-function cleanExprText(raw: string): string {
-  return raw
-    .replace(/\t(anh?)(?=\s*[({])/g, "\\t$1")
-    .replace(/\f(rac)(?=\s*\{)/g, "\\f$1")
-    .trim()
-    .replace(/^\$+|\$+$/g, "")
-    .trim();
-}
+  | VectorVisual
+  | ContourVisual
+  | Transform2DVisual
+  | ParametricVisual;
 
 function parseJsonLenient(cleaned: string): unknown {
   const tryParse = (text: string): unknown => {
@@ -157,45 +132,8 @@ function parseJsonLenient(cleaned: string): unknown {
   return null;
 }
 
-function readFiniteNum(value: unknown, limit = 1e6): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= limit) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim().replace(",", ".");
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
-      const num = Number(trimmed);
-      if (Number.isFinite(num) && Math.abs(num) <= limit) return num;
-    }
-  }
-  return undefined;
-}
-
 const finiteNum = (value: unknown, limit = 1e6): value is number =>
   readFiniteNum(value, limit) !== undefined;
-
-function normalizeTone(value: unknown): VisualTone | undefined {
-  if (typeof value !== "string") return undefined;
-  const lowered = value.trim().toLowerCase();
-  if (lowered === "primary" || lowered === "accent" || lowered === "green" || lowered === "success") {
-    return "primary";
-  }
-  if (lowered === "secondary" || lowered === "purple") return "secondary";
-  if (lowered === "info" || lowered === "blue") return "info";
-  if (lowered === "warn" || lowered === "warning" || lowered === "yellow" || lowered === "danger" || lowered === "red") {
-    return "warn";
-  }
-  if (lowered === "neutral" || lowered === "muted" || lowered === "gray") return "neutral";
-  return undefined;
-}
-
-function parseDomain(value: unknown): [number, number] | null {
-  if (!Array.isArray(value) || value.length !== 2) return null;
-  const a = readFiniteNum(value[0]);
-  const b = readFiniteNum(value[1]);
-  if (a === undefined || b === undefined || a >= b) return null;
-  return [a, b];
-}
 
 function bar(value: unknown): value is Bar {
   if (!value || typeof value !== "object") return false;
@@ -246,11 +184,14 @@ function parsePlotVisual(candidate: Record<string, unknown>, title: string): Plo
   }
   if (!rawFunctions || rawFunctions.length < 1 || rawFunctions.length > 5) return null;
 
+  const params = parseVisualParams(candidate.params);
+  const paramNames = params?.map((p) => p.name) ?? [];
+
   const functions: PlotFunctionSpec[] = [];
   for (const entry of rawFunctions) {
     if (typeof entry === "string") {
       const expr = cleanExprText(entry);
-      if (!expr || !compileMathExpr(expr)) return null;
+      if (!expr || !compileParameterizedExpr(expr, paramNames)) return null;
       functions.push({ expr });
       continue;
     }
@@ -259,7 +200,7 @@ function parsePlotVisual(candidate: Record<string, unknown>, title: string): Plo
     const rawExpr = item.expr ?? item.fn ?? item.formula;
     if (typeof rawExpr !== "string") return null;
     const expr = cleanExprText(rawExpr);
-    if (!expr || !compileMathExpr(expr)) return null;
+    if (!expr || !compileParameterizedExpr(expr, paramNames)) return null;
     const label = cleanShortText(item.label);
     const tone = normalizeTone(item.tone);
     functions.push({ expr, label, tone });
@@ -323,6 +264,7 @@ function parsePlotVisual(candidate: Record<string, unknown>, title: string): Plo
     shade,
     tangentAt,
     points,
+    params,
   };
 }
 
@@ -411,6 +353,15 @@ export function parseChatVisual(source: string): Visual | null {
   if (record.type === "vector") {
     return parseVectorVisual(record, title);
   }
+  if (record.type === "contour") {
+    return parseContourVisual(record, title);
+  }
+  if (record.type === "transform2d") {
+    return parseTransform2DVisual(record, title);
+  }
+  if (record.type === "parametric") {
+    return parseParametricVisual(record, title);
+  }
   if (record.type === "flow" && Array.isArray(record.steps) &&
     record.steps.length >= 2 && record.steps.length <= 8 && record.steps.every(shortText)) {
     return { type: "flow", title, steps: record.steps };
@@ -442,40 +393,135 @@ function formatNumber(value: number) {
   }).format(value);
 }
 
-function formatCompact(value: number): string {
-  if (!Number.isFinite(value)) return "không xác định";
-  const cleaned = Math.abs(value) < 1e-9 ? 0 : value;
-  return new Intl.NumberFormat("vi-VN", {
-    maximumFractionDigits: Math.abs(cleaned) >= 100 ? 1 : 2,
-  }).format(cleaned);
+function resolveSvgCustomProps(source: SVGSVGElement, clone: SVGSVGElement): string {
+  const computed = typeof window !== "undefined" ? window.getComputedStyle(source) : null;
+  const serialized = new XMLSerializer().serializeToString(clone);
+  if (!computed) return serialized;
+  const varNames = [
+    "--surface",
+    "--surface-alt",
+    "--line",
+    "--line-strong",
+    "--control-line",
+    "--text",
+    "--muted",
+    "--primary-edge",
+    "--secondary-edge",
+    "--info-ink",
+    "--yellow-accent",
+    "--font-mono",
+    "--font-body",
+  ];
+  const defs: string[] = [];
+  for (const name of varNames) {
+    const val = computed.getPropertyValue(name).trim();
+    if (val) defs.push(`${name}:${val};`);
+  }
+  const styleBlock = defs.length
+    ? `<style>svg{${defs.join("")}}</style>`
+    : "";
+  return serialized.replace(/<svg\b([^>]*)>/, `<svg$1>${styleBlock}`);
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+function downloadSvgVisual(svg: SVGSVGElement | null, title: string, asPng: boolean) {
+  if (!svg || typeof window === "undefined") return;
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  if (!clone.getAttribute("xmlns")) {
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  }
+  const raw = resolveSvgCustomProps(svg, clone);
+  const slug =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gi, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || "learnstep-visual";
+
+  if (!asPng) {
+    const blob = new Blob([raw], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${slug}.svg`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+
+  const viewBox = svg.viewBox?.baseVal;
+  const width = viewBox && viewBox.width > 0 ? viewBox.width * 2 : 1120;
+  const height = viewBox && viewBox.height > 0 ? viewBox.height * 2 : 640;
+  const svgBlob = new Blob([raw], { type: "image/svg+xml;charset=utf-8" });
+  const svgUrl = URL.createObjectURL(svgBlob);
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob((pngBlob) => {
+        if (!pngBlob) return;
+        const pngUrl = URL.createObjectURL(pngBlob);
+        const link = document.createElement("a");
+        link.href = pngUrl;
+        link.download = `${slug}.png`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+      }, "image/png");
+    }
+    URL.revokeObjectURL(svgUrl);
+  };
+  img.onerror = () => URL.revokeObjectURL(svgUrl);
+  img.src = svgUrl;
 }
 
-function FunctionPlot({ visual }: { visual: PlotVisual }) {
+function FunctionPlot({
+  visual,
+  svgRef,
+}: {
+  visual: PlotVisual;
+  svgRef?: RefObject<SVGSVGElement | null>;
+}) {
   const clipId = useId();
   const [hoverX, setHoverX] = useState<number | null>(null);
+  const [paramValues, setParamValues] = useState<Record<string, number>>(() =>
+    buildInitialParamState(visual.params),
+  );
+  const [domainOverride, setDomainOverride] = useState<[number, number] | null>(null);
+  const [hiddenCurves, setHiddenCurves] = useState<Record<number, boolean>>({});
+
+  const activeXDomain = domainOverride ?? visual.xDomain;
+  const paramNames = useMemo(() => visual.params?.map((p) => p.name) ?? [], [visual.params]);
 
   const computed = useMemo(() => {
     const compiled = visual.functions
       .map((spec, idx) => {
-        const fn = compileMathExpr(spec.expr);
-        return fn
-          ? {
-              fn,
-              expr: spec.expr,
-              label: spec.label ?? `f${visual.functions.length > 1 ? idx + 1 : ""}(x) = ${spec.expr}`,
-              tone: spec.tone ?? DEFAULT_PLOT_TONES[idx % DEFAULT_PLOT_TONES.length],
-            }
-          : null;
+        const paramFn = compileParameterizedExpr(spec.expr, paramNames);
+        if (!paramFn) return null;
+        const fn: MathFn = (x: number) => paramFn(x, paramValues);
+        return {
+          fn,
+          expr: spec.expr,
+          label: spec.label ?? `f${visual.functions.length > 1 ? idx + 1 : ""}(x) = ${spec.expr}`,
+          tone: spec.tone ?? DEFAULT_PLOT_TONES[idx % DEFAULT_PLOT_TONES.length],
+          hasTrig: hasTrigFunction(spec.expr),
+        };
       })
-      .filter((item): item is { fn: MathFn; expr: string; label: string; tone: VisualTone } => item !== null);
+      .filter(
+        (item): item is { fn: MathFn; expr: string; label: string; tone: VisualTone; hasTrig: boolean } =>
+          item !== null,
+      );
+
+    const visibleIndices = compiled
+      .map((_, idx) => idx)
+      .filter((idx) => !hiddenCurves[idx]);
+    const activeIndices = visibleIndices.length > 0 ? visibleIndices : compiled.map((_, idx) => idx);
+    const activeFns = activeIndices.map((idx) => compiled[idx].fn);
+    const sample = sampleFunctionPlot(activeFns.length ? activeFns : compiled.map((c) => c.fn), activeXDomain, visual.yDomain, 240);
 
     const fns = compiled.map((c) => c.fn);
-    const sample = sampleFunctionPlot(fns, visual.xDomain, visual.yDomain, 240);
-
     const resolvedPoints = (visual.points ?? [])
       .map((pt) => {
         const y = pt.y !== undefined ? pt.y : fns[0](pt.x);
@@ -551,8 +597,8 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
       }
     }
 
-    return { compiled, sample, resolvedPoints, tangent, shadePolygons };
-  }, [visual]);
+    return { compiled, activeIndices, sample, resolvedPoints, tangent, shadePolygons };
+  }, [visual, paramNames, paramValues, activeXDomain, hiddenCurves]);
 
   const SVG_W = 560;
   const SVG_H = 320;
@@ -563,7 +609,7 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
   const plotW = SVG_W - PAD_L - PAD_R;
   const plotH = SVG_H - PAD_T - PAD_B;
 
-  const { compiled, sample, resolvedPoints, tangent, shadePolygons } = computed;
+  const { compiled, activeIndices, sample, resolvedPoints, tangent, shadePolygons } = computed;
   const [xMin, xMax] = sample.xDomain;
   const [yMin, yMax] = sample.yDomain;
   const mapX = (x: number) => PAD_L + ((x - xMin) / (xMax - xMin)) * plotW;
@@ -573,6 +619,66 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
   const yAxisInView = xMin <= 0 && xMax >= 0;
   const zeroY = mapY(0);
   const zeroX = mapX(0);
+
+  const trigTicks = useMemo(() => {
+    if (!compiled.some((c) => c.hasTrig)) return null;
+    const ticks = piTicks(xMin, xMax);
+    return ticks.length >= 3 ? ticks : null;
+  }, [compiled, xMin, xMax]);
+
+  const xTickEntries = trigTicks
+    ? trigTicks
+    : sample.xTicks.map((tick) => ({ value: tick, label: formatCompact(tick) }));
+
+  const zoomDomain = (factor: number) => {
+    const center = (activeXDomain[0] + activeXDomain[1]) * 0.5;
+    const halfSpan = clamp((activeXDomain[1] - activeXDomain[0]) * 0.5 * factor, 0.25, 200);
+    setDomainOverride([center - halfSpan, center + halfSpan]);
+  };
+
+  const toggleCurve = (idx: number) => {
+    setHiddenCurves((prev) => {
+      const visibleCount = compiled.filter((_, i) => !prev[i]).length;
+      if (!prev[idx] && visibleCount <= 1) return prev;
+      return { ...prev, [idx]: !prev[idx] };
+    });
+  };
+
+  // Iterative vertical de-overlapping for annotated points.
+  const laidOutPoints = useMemo(() => {
+    const placed: Array<{
+      x: number;
+      y: number;
+      px: number;
+      py: number;
+      textX: number;
+      textY: number;
+      textAnchor: "start" | "end";
+      tag: string;
+    }> = [];
+    for (const pt of resolvedPoints) {
+      const px = mapX(pt.x);
+      const py = mapY(pt.y);
+      const nearTop = py < PAD_T + 26;
+      const nearRight = px > PAD_L + plotW - 95;
+      let textY = nearTop ? py + 16 : py - 10;
+      const textAnchor: "start" | "end" = nearRight ? "end" : "start";
+      const textX = nearRight ? px - 8 : px + 8;
+      for (let pass = 0; pass < 4; pass++) {
+        const conflict = placed.find(
+          (other) => Math.abs(other.textX - textX) < 110 && Math.abs(other.textY - textY) < 15,
+        );
+        if (!conflict) break;
+        textY = conflict.textY + (textY < PAD_T + plotH * 0.5 ? 16 : -16);
+      }
+      textY = clamp(textY, PAD_T + 12, PAD_T + plotH - 6);
+      const tag = pt.label
+        ? `${pt.label} (${formatCompact(pt.x)}, ${formatCompact(pt.y)})`
+        : `(${formatCompact(pt.x)}, ${formatCompact(pt.y)})`;
+      placed.push({ x: pt.x, y: pt.y, px, py, textX, textY, textAnchor, tag });
+    }
+    return placed;
+  }, [resolvedPoints, xMin, xMax, yMin, yMax]);
 
   const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -592,11 +698,42 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
 
   return (
     <div className={styles.stemPlot}>
+      <div className={styles.controlBar}>
+        <div className={styles.controlGroup}>
+          <button
+            type="button"
+            className={styles.visualActionBtn}
+            aria-label="Phóng to đồ thị"
+            onClick={() => zoomDomain(0.65)}
+          >
+            + Phóng to
+          </button>
+          <button
+            type="button"
+            className={styles.visualActionBtn}
+            aria-label="Thu nhỏ đồ thị"
+            onClick={() => zoomDomain(1.5)}
+          >
+            - Thu nhỏ
+          </button>
+          {domainOverride && (
+            <button
+              type="button"
+              className={styles.visualActionBtn}
+              onClick={() => setDomainOverride(null)}
+            >
+              Đặt lại góc nhìn
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className={styles.readoutBar} aria-live="polite">
         {hoverX !== null ? (
           <>
             <span className={styles.readoutCoord}>x = {formatCompact(hoverX)}</span>
             {compiled.map((curve, idx) => {
+              if (hiddenCurves[idx]) return null;
               const val = curve.fn(hoverX);
               return (
                 <span key={idx} className={styles.readoutItem} data-tone={curve.tone}>
@@ -612,6 +749,7 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
       </div>
 
       <svg
+        ref={svgRef}
         className={styles.stemSvg}
         viewBox={`0 0 ${SVG_W} ${SVG_H}`}
         role="img"
@@ -634,10 +772,10 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
           className={styles.plotBg}
         />
 
-        {sample.xTicks.map((tick) => {
-          const sx = mapX(tick);
+        {xTickEntries.map((tick) => {
+          const sx = mapX(tick.value);
           return (
-            <g key={`xt-${tick}`}>
+            <g key={`xt-${tick.value}-${tick.label}`}>
               <line
                 x1={sx}
                 y1={PAD_T}
@@ -658,7 +796,7 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
                 textAnchor="middle"
                 className={styles.tickLabel}
               >
-                {formatCompact(tick)}
+                {tick.label}
               </text>
             </g>
           );
@@ -744,11 +882,12 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
             />
           )}
 
-          {sample.curves.map((curveSample, curveIdx) => {
-            const tone = compiled[curveIdx]?.tone ?? "primary";
+          {sample.curves.map((curveSample, sampleIdx) => {
+            const origIdx = activeIndices[sampleIdx] ?? sampleIdx;
+            const tone = compiled[origIdx]?.tone ?? "primary";
             return curveSample.segments.map((segment, segIdx) => (
               <polyline
-                key={`curve-${curveIdx}-${segIdx}`}
+                key={`curve-${origIdx}-${segIdx}`}
                 points={segment
                   .map((pt) => `${mapX(pt.x).toFixed(2)},${mapY(pt.y).toFixed(2)}`)
                   .join(" ")}
@@ -767,31 +906,19 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
             />
           )}
 
-          {resolvedPoints.map((pt, idx) => {
-            const px = mapX(pt.x);
-            const py = mapY(pt.y);
-            const nearTop = py < PAD_T + 26;
-            const nearRight = px > PAD_L + plotW - 90;
-            const textY = nearTop ? py + 16 : py - 10;
-            const textAnchor = nearRight ? "end" : "start";
-            const textX = nearRight ? px - 8 : px + 8;
-            const tag = pt.label
-              ? `${pt.label} (${formatCompact(pt.x)}, ${formatCompact(pt.y)})`
-              : `(${formatCompact(pt.x)}, ${formatCompact(pt.y)})`;
-            return (
-              <g key={`pt-${idx}`} data-role="plot-point">
-                <circle cx={px} cy={py} r={4.5} className={styles.pointDot} />
-                <text
-                  x={textX}
-                  y={textY}
-                  textAnchor={textAnchor}
-                  className={styles.pointLabel}
-                >
-                  {tag}
-                </text>
-              </g>
-            );
-          })}
+          {laidOutPoints.map((pt, idx) => (
+            <g key={`pt-${idx}`} data-role="plot-point">
+              <circle cx={pt.px} cy={pt.py} r={4.5} className={styles.pointDot} />
+              <text
+                x={pt.textX}
+                y={pt.textY}
+                textAnchor={pt.textAnchor}
+                className={styles.pointLabel}
+              >
+                {pt.tag}
+              </text>
+            </g>
+          ))}
 
           {hoverX !== null && (
             <g className={styles.crosshairGroup} pointerEvents="none">
@@ -803,6 +930,7 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
                 className={styles.crosshairLine}
               />
               {compiled.map((curve, idx) => {
+                if (hiddenCurves[idx]) return null;
                 const y = curve.fn(hoverX);
                 if (!Number.isFinite(y) || y < yMin || y > yMax) return null;
                 return (
@@ -838,12 +966,47 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
         </text>
       </svg>
 
+      {visual.params && visual.params.length > 0 && (
+        <div className={styles.sliderGroup}>
+          {visual.params.map((param) => {
+            const key = param.name.toLowerCase();
+            const current = paramValues[key] ?? param.value;
+            return (
+              <label key={key} className={styles.sliderRow}>
+                <span>
+                  {param.label ?? param.name} = <strong>{formatCompact(current)}</strong>
+                </span>
+                <input
+                  type="range"
+                  min={param.min}
+                  max={param.max}
+                  step={param.step ?? (param.max - param.min) / 80}
+                  value={current}
+                  onChange={(event) => {
+                    const nextVal = Number(event.target.value);
+                    setParamValues((prev) => ({ ...prev, [key]: nextVal }));
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
+      )}
+
       <div className={styles.legend}>
         {compiled.map((curve, idx) => (
-          <span key={`leg-${idx}`} className={styles.legendItem} data-tone={curve.tone}>
+          <button
+            key={`leg-${idx}`}
+            type="button"
+            className={`${styles.legendItem} ${styles.legendToggle}`}
+            data-tone={curve.tone}
+            data-hidden={Boolean(hiddenCurves[idx])}
+            aria-pressed={!hiddenCurves[idx]}
+            onClick={() => toggleCurve(idx)}
+          >
             <span className={styles.legendLine} />
             <span>{curve.label}</span>
-          </span>
+          </button>
         ))}
         {visual.shade && (
           <span
@@ -869,13 +1032,20 @@ function FunctionPlot({ visual }: { visual: PlotVisual }) {
   );
 }
 
-function VectorDiagram({ visual }: { visual: VectorVisual }) {
+function VectorDiagram({
+  visual,
+  svgRef,
+}: {
+  visual: VectorVisual;
+  svgRef?: RefObject<SVGSVGElement | null>;
+}) {
   const SVG_W = 520;
   const SVG_H = 320;
   const PAD = 48;
 
   const hasBody = visual.bodyLabel !== undefined || visual.planeAngle !== undefined;
-  const angle = visual.planeAngle ?? 0;
+  const [angleOverride, setAngleOverride] = useState<number | null>(null);
+  const angle = angleOverride ?? visual.planeAngle ?? 0;
 
   let minX = 0;
   let maxX = 0;
@@ -927,7 +1097,7 @@ function VectorDiagram({ visual }: { visual: VectorVisual }) {
 
   const ariaParts = [visual.title];
   if (visual.planeAngle !== undefined) {
-    ariaParts.push(`mặt phẳng góc ${formatCompact(visual.planeAngle)} độ`);
+    ariaParts.push(`mặt phẳng góc ${formatCompact(angle)} độ`);
   }
   ariaParts.push(
     visual.vectors
@@ -935,9 +1105,63 @@ function VectorDiagram({ visual }: { visual: VectorVisual }) {
       .join(", "),
   );
 
+  const arrowGeometry = useMemo(() => {
+    const placedLabels: Array<{ x: number; y: number }> = [];
+    return visual.vectors.map((vec, idx) => {
+      const tone = vec.tone ?? DEFAULT_VECTOR_TONES[idx % DEFAULT_VECTOR_TONES.length];
+      const x1 = mapX(vec.x);
+      const y1 = mapY(vec.y);
+      const x2 = mapX(vec.x + vec.dx);
+      const y2 = mapY(vec.y + vec.dy);
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (len < 1) return null;
+
+      const ux = (x2 - x1) / len;
+      const uy = (y2 - y1) / len;
+      const headLen = Math.min(13, Math.max(7, len * 0.28));
+      const headHalfW = headLen * 0.44;
+      const shaftEndX = x2 - ux * headLen * 0.82;
+      const shaftEndY = y2 - uy * headLen * 0.82;
+      const baseX = x2 - ux * headLen;
+      const baseY = y2 - uy * headLen;
+      const leftX = baseX - uy * headHalfW;
+      const leftY = baseY + ux * headHalfW;
+      const rightX = baseX + uy * headHalfW;
+      const rightY = baseY - ux * headHalfW;
+
+      let labelX = clamp(x2 + ux * 14 - uy * 6, 26, SVG_W - 26);
+      let labelY = clamp(y2 + uy * 14 + ux * 6 + 4, 24, SVG_H - 18);
+      for (let pass = 0; pass < 4; pass++) {
+        const hit = placedLabels.find((p) => Math.abs(p.x - labelX) < 38 && Math.abs(p.y - labelY) < 16);
+        if (!hit) break;
+        labelY = clamp(labelY + (labelY < SVG_H * 0.5 ? -15 : 15), 22, SVG_H - 16);
+        labelX = clamp(labelX + (ux >= 0 ? 12 : -12), 26, SVG_W - 26);
+      }
+      placedLabels.push({ x: labelX, y: labelY });
+
+      return {
+        vec,
+        tone,
+        x1,
+        y1,
+        x2,
+        y2,
+        shaftEndX,
+        shaftEndY,
+        leftX,
+        leftY,
+        rightX,
+        rightY,
+        labelX,
+        labelY,
+      };
+    });
+  }, [visual.vectors, midX, midY, scale]);
+
   return (
     <div className={styles.stemPlot}>
       <svg
+        ref={svgRef}
         className={styles.stemSvg}
         viewBox={`0 0 ${SVG_W} ${SVG_H}`}
         role="img"
@@ -1082,31 +1306,9 @@ function VectorDiagram({ visual }: { visual: VectorVisual }) {
           </g>
         )}
 
-        {visual.vectors.map((vec, idx) => {
-          const tone = vec.tone ?? DEFAULT_VECTOR_TONES[idx % DEFAULT_VECTOR_TONES.length];
-          const x1 = mapX(vec.x);
-          const y1 = mapY(vec.y);
-          const x2 = mapX(vec.x + vec.dx);
-          const y2 = mapY(vec.y + vec.dy);
-          const len = Math.hypot(x2 - x1, y2 - y1);
-          if (len < 1) return null;
-
-          const ux = (x2 - x1) / len;
-          const uy = (y2 - y1) / len;
-          const headLen = Math.min(13, Math.max(7, len * 0.28));
-          const headHalfW = headLen * 0.44;
-          const shaftEndX = x2 - ux * headLen * 0.82;
-          const shaftEndY = y2 - uy * headLen * 0.82;
-          const baseX = x2 - ux * headLen;
-          const baseY = y2 - uy * headLen;
-          const leftX = baseX - uy * headHalfW;
-          const leftY = baseY + ux * headHalfW;
-          const rightX = baseX + uy * headHalfW;
-          const rightY = baseY - ux * headHalfW;
-
-          const labelX = clamp(x2 + ux * 14 - uy * 6, 26, SVG_W - 26);
-          const labelY = clamp(y2 + uy * 14 + ux * 6 + 4, 24, SVG_H - 18);
-
+        {arrowGeometry.map((geom, idx) => {
+          if (!geom) return null;
+          const { vec, tone, x1, y1, x2, y2, shaftEndX, shaftEndY, leftX, leftY, rightX, rightY, labelX, labelY } = geom;
           return (
             <g key={`vec-${idx}`} className={styles.vectorGroup} data-tone={tone} data-role="vector-arrow">
               {!hasBody && (Math.abs(vec.x) > 1e-9 || Math.abs(vec.y) > 1e-9) && (
@@ -1137,6 +1339,33 @@ function VectorDiagram({ visual }: { visual: VectorVisual }) {
 
         <circle cx={ox} cy={oy} r={3} className={styles.originDot} />
       </svg>
+
+      {visual.planeAngle !== undefined && (
+        <div className={styles.sliderGroup}>
+          <div className={styles.sliderRow}>
+            <span>
+              Góc nghiêng α = <strong>{formatCompact(angle)}°</strong>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={60}
+              step={1}
+              value={angle}
+              onChange={(event) => setAngleOverride(Number(event.target.value))}
+            />
+            {angleOverride !== null && (
+              <button
+                type="button"
+                className={styles.visualActionBtn}
+                onClick={() => setAngleOverride(null)}
+              >
+                Đặt lại
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className={styles.legend}>
         {visual.vectors.map((vec, idx) => {
@@ -1220,13 +1449,47 @@ export function ChatVisualLoading() {
   );
 }
 
+const SVG_EXPORT_TYPES = new Set<Visual["type"]>([
+  "plot",
+  "vector",
+  "contour",
+  "transform2d",
+  "parametric",
+]);
+
 export function ChatVisual({ visual }: { visual: Visual }) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const scale = visual.type === "bar" ? (Math.max(...visual.items.map((item) => Math.abs(item.value))) || 1) : 1;
   const divided = visual.type === "bar" && visual.items.some((item) => item.value < 0);
+  const canExport = SVG_EXPORT_TYPES.has(visual.type);
+
   return <figure className={styles.visual}>
-    <figcaption>{visual.title}</figcaption>
-    {visual.type === "plot" ? <FunctionPlot visual={visual} /> :
-      visual.type === "vector" ? <VectorDiagram visual={visual} /> :
+    <div className={styles.visualHeader}>
+      <figcaption>{visual.title}</figcaption>
+      {canExport && (
+        <div className={styles.visualActions}>
+          <button
+            type="button"
+            className={styles.visualActionBtn}
+            onClick={() => downloadSvgVisual(svgRef.current, visual.title, false)}
+          >
+            Tải SVG
+          </button>
+          <button
+            type="button"
+            className={styles.visualActionBtn}
+            onClick={() => downloadSvgVisual(svgRef.current, visual.title, true)}
+          >
+            Tải PNG
+          </button>
+        </div>
+      )}
+    </div>
+    {visual.type === "plot" ? <FunctionPlot visual={visual} svgRef={svgRef} /> :
+      visual.type === "vector" ? <VectorDiagram visual={visual} svgRef={svgRef} /> :
+      visual.type === "contour" ? <ContourPlot visual={visual} svgRef={svgRef} /> :
+      visual.type === "transform2d" ? <Transform2DDiagram visual={visual} svgRef={svgRef} /> :
+      visual.type === "parametric" ? <ParametricPlot visual={visual} svgRef={svgRef} /> :
       visual.type === "concept" ? <ConceptDiagram visual={visual} /> :
       visual.type === "line" ? <LinePlot visual={visual} /> : visual.type === "flow" ? <ol className={styles.flow}>
       {visual.steps.map((step, index) => <li key={index}>{step}</li>)}

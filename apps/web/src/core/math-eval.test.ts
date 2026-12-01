@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   compileMathExpr,
+  compileMathExpr2D,
+  compileParameterizedExpr,
+  compileParametricExpr,
+  hasTrigFunction,
   niceTicks,
   numericDerivative,
+  numericGradient2D,
+  piTicks,
   sampleFunctionPlot,
 } from "./math-eval";
 
@@ -122,5 +128,31 @@ describe("numericDerivative and sampleFunctionPlot", () => {
   it("generates clean ticks on 1, 2, 5 * 10^k intervals", () => {
     expect(niceTicks(-4, 4, 6)).toEqual([-4, -2, 0, 2, 4]);
     expect(niceTicks(0, 15, 5)).toEqual([0, 5, 10, 15]);
+  });
+
+  it("evaluates parameterized 1D, 2D surfaces, gradients, parametric curves, and pi ticks", () => {
+    const paramFn = compileParameterizedExpr("a*x^2 + b", ["a", "b"]);
+    expect(paramFn).not.toBeNull();
+    expect(paramFn!(3, { a: 2, b: -1 })).toBe(17);
+
+    const saddle = compileMathExpr2D("z = x^2 - y^2");
+    expect(saddle).not.toBeNull();
+    expect(saddle!(3, 2)).toBe(5);
+
+    const paraboloid = compileMathExpr2D("f(x, y) = x^2 + y^2");
+    expect(paraboloid).not.toBeNull();
+    const grad = numericGradient2D(paraboloid!, 1, 2);
+    expect(grad.fx).toBeCloseTo(2, 5);
+    expect(grad.fy).toBeCloseTo(4, 5);
+
+    const trajX = compileParametricExpr("x(t) = 10*t");
+    const trajY = compileParametricExpr("y(t) = 10*t - 4.9*t^2");
+    expect(trajX!(2)).toBeCloseTo(20, 6);
+    expect(trajY!(2)).toBeCloseTo(20 - 19.6, 6);
+
+    expect(hasTrigFunction("sin(2*x) + 1")).toBe(true);
+    expect(hasTrigFunction("x^3 - 3*x")).toBe(false);
+    const ticks = piTicks(-Math.PI, Math.PI);
+    expect(ticks.map((item) => item.label)).toEqual(["-π", "-π/2", "0", "π/2", "π"]);
   });
 });
