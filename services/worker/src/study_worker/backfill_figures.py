@@ -77,7 +77,7 @@ def main(argv=None):
         storage_headers["Authorization"] = f"Bearer {settings.supabase_key}"
     storage = httpx.Client(base_url=settings.supabase_url.rstrip("/"), timeout=60, headers=storage_headers)
 
-    conn = psycopg.connect(settings.database_url, row_factory=dict_row)
+    conn = psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row, connect_timeout=15)
     try:
         where = ["d.status = 'ready'", "d.file_type = 'pdf'"]
         params: list = []
