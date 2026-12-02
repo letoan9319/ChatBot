@@ -700,4 +700,40 @@ describe("API authorization and asynchronous boundaries", () => {
       delete process.env.R2_SECRET_ACCESS_KEY;
     }
   });
+
+  it("redirects authorized document figure requests and rejects missing figures", async () => {
+    const figureId = "9f111111-1111-4111-8111-111111111111";
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: {
+        id: figureId,
+        document_id: id,
+        page: 4,
+        kind: "embedded",
+        storage_path: `figures/${id}/${figureId}.jpg`,
+        storage_provider: "supabase",
+        mime_type: "image/jpeg",
+      },
+      error: null,
+    });
+    mocks.signFile.mockResolvedValueOnce({
+      data: { signedUrl: "https://example.supabase.co/storage/v1/object/sign/documents/figure.jpg" },
+      error: null,
+    });
+
+    const okRes = await GET(request(`documents/${id}/figures/${figureId}`));
+    expect(okRes.status).toBe(307);
+    expect(okRes.headers.get("location")).toContain("figure.jpg");
+    expect(mocks.rpc).toHaveBeenCalledWith("app_document_figure", {
+      p_document_id: id,
+      p_figure_id: figureId,
+    });
+
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: "NOT_FOUND" },
+    });
+    const notFoundRes = await GET(request(`documents/${id}/figures/${figureId}`));
+    expect(notFoundRes.status).toBe(404);
+  });
 });

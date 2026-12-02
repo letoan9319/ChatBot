@@ -21,6 +21,7 @@ dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 learnstep-worker = "study_worker.main:main"
 learnstep-evaluate = "study_worker.evaluate:main"
 learnstep-benchmark = "study_worker.benchmark:main"
+learnstep-backfill-figures = "study_worker.backfill_figures:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -76,6 +76,13 @@ const location = (source: Source) =>
 
 const ignoreReveal = () => {};
 const WIKIMEDIA_IMAGE_URL = /^https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\//;
+const DOCUMENT_FIGURE_URL = /^\/api\/documents\/[0-9a-f-]{36}\/figures\/[0-9a-f-]{36}$/i;
+const STUDY_DOCUMENT_PAGE_URL = /^\/study\/documents\/[0-9a-f-]{36}(?:\?[a-z0-9_=&%-]*)?$/i;
+
+function safeStudyDocumentUrl(url?: string | null): string | null {
+  if (!url) return null;
+  return STUDY_DOCUMENT_PAGE_URL.test(url) ? url : null;
+}
 
 function highResWikimediaUrl(url: string): string {
   if (!WIKIMEDIA_IMAGE_URL.test(url)) return url;
@@ -880,16 +887,18 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                       (item) =>
                         item.kind === "image" &&
                         Boolean(item.thumbnail) &&
-                        WIKIMEDIA_IMAGE_URL.test(item.thumbnail ?? "") &&
+                        (WIKIMEDIA_IMAGE_URL.test(item.thumbnail ?? "") || DOCUMENT_FIGURE_URL.test(item.thumbnail ?? "")) &&
                         !failedImages[item.thumbnail!],
                     );
                     if (!visibleImages.length) return null;
                     return (
-                      <div className={styles.chatImages} aria-label="Ảnh minh họa từ kết quả tìm kiếm">
+                      <div className={styles.chatImages} aria-label="Ảnh minh họa học tập">
                         {visibleImages.map((item) => {
+                          const thumbUrl = item.thumbnail!;
+                          const isDocFigure = DOCUMENT_FIGURE_URL.test(thumbUrl);
+                          const internalUrl = safeStudyDocumentUrl(item.url);
                           const safeUrl = safeExternalUrl(item.url);
                           const safeLicenseUrl = item.license_url ? safeExternalUrl(item.license_url) : null;
-                          const thumbUrl = item.thumbnail!;
                           return (
                             <figure key={`${item.label}-${thumbUrl}`}>
                               <button
@@ -907,14 +916,16 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                                   src={thumbUrl}
                                   alt={item.title}
                                   loading="lazy"
-                                  referrerPolicy="no-referrer"
+                                  referrerPolicy={isDocFigure ? undefined : "no-referrer"}
                                   onError={() => {
                                     setFailedImages((previous) => (previous[thumbUrl] ? previous : { ...previous, [thumbUrl]: true }));
                                   }}
                                 />
                               </button>
                               <figcaption>
-                                {safeUrl ? (
+                                {internalUrl ? (
+                                  <Link href={internalUrl}>[{item.label}] {item.title}</Link>
+                                ) : safeUrl ? (
                                   <a href={safeUrl} target="_blank" rel="noopener noreferrer">[{item.label}] {item.title}</a>
                                 ) : (
                                   <span>[{item.label}] {item.title}</span>
@@ -1109,8 +1120,10 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       {guide && <StudyGuideDialog mode={guide} onClose={() => closeGuide()}
         onOpenFullGuide={() => finishWelcome("guide")} onNavigate={navigateFromGuide} />}
       {previewImage && (() => {
+        const internalUrl = safeStudyDocumentUrl(previewImage.url);
         const safeUrl = safeExternalUrl(previewImage.url);
         const safeLicenseUrl = previewImage.license_url ? safeExternalUrl(previewImage.license_url) : null;
+        const isDocFigure = Boolean(previewImage.thumbnail && DOCUMENT_FIGURE_URL.test(previewImage.thumbnail));
         return (
           <div
             className={styles.lightboxBackdrop}
@@ -1138,7 +1151,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                 <img
                   src={previewFallback || !previewImage.thumbnail ? previewImage.thumbnail : highResWikimediaUrl(previewImage.thumbnail)}
                   alt={previewImage.title}
-                  referrerPolicy="no-referrer"
+                  referrerPolicy={isDocFigure ? undefined : "no-referrer"}
                   onError={() => {
                     if (previewImage.thumbnail) {
                       const hdUrl = highResWikimediaUrl(previewImage.thumbnail);
@@ -1163,11 +1176,15 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     <span>{previewImage.license_name}</span>
                   ))}
                 </div>
-                {safeUrl && (
+                {internalUrl ? (
+                  <Link className={styles.pdfLink} href={internalUrl} onClick={closePreviewImage}>
+                    Mở trang giáo trình
+                  </Link>
+                ) : safeUrl ? (
                   <a className={styles.pdfLink} href={safeUrl} target="_blank" rel="noopener noreferrer">
                     Mở nguồn gốc
                   </a>
-                )}
+                ) : null}
               </footer>
             </div>
           </div>

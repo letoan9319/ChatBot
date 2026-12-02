@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 
 from .config import Settings
 from .documents import InvalidDocument, chunk_sections, extract
+from .figures import FIGURE_REF_RE, extract_pdf_figures, pages_with_figure_refs, select_document_figures
 from .question_image import extract_question_image, is_question_image, ollama_question_image
 from .r2 import R2Client
 from .models import create_models, VectorStore
@@ -411,6 +412,77 @@ class Pipeline:
         if response.status_code != 404:
             response.raise_for_status()
 
+    def _upload_figure_bytes(self, storage_path: str, data: bytes, mime_type: str) -> str:
+        if self.r2 is not None:
+            self.r2.put_bytes(storage_path, data, mime_type)
+            return "r2"
+        response = self.storage.post(
+            f"/storage/v1/object/documents/{storage_path}",
+            content=data,
+            headers={"content-type": mime_type, "x-upsert": "true"},
+        )
+        response.raise_for_status()
+        return "supabase"
+
+    def _delete_figure_objects(self, rows) -> None:
+        r2_keys = [row["storage_path"] for row in rows if row.get("storage_provider") == "r2" and row.get("storage_path")]
+        sb_keys = [row["storage_path"] for row in rows if row.get("storage_provider") != "r2" and row.get("storage_path")]
+        if r2_keys and self.r2 is not None:
+            for key in r2_keys:
+                with suppress(Exception):
+                    self.r2.delete(key)
+        if sb_keys:
+            for start in range(0, len(sb_keys), 50):
+                with suppress(Exception):
+                    self.storage.request(
+                        "DELETE", "/storage/v1/object/documents", json={"prefixes": sb_keys[start : start + 50]}
+                    )
+
+    def _prepare_pdf_figures(self, doc, pdf_bytes: bytes, chunks: list[dict]) -> list[dict]:
+        extracted = extract_pdf_figures(pdf_bytes, chunk_figure_pages=pages_with_figure_refs(chunks))
+        if not extracted:
+            return []
+        captions_idx = [i for i, item in enumerate(extracted) if item.get("caption")]
+        embeddings_by_idx: dict[int, list[float]] = {}
+        if captions_idx and hasattr(self.models, "embed"):
+            for start in range(0, len(captions_idx), 8):
+                batch_indices = captions_idx[start : start + 8]
+                batch_texts = [extracted[i]["caption"] for i in batch_indices]
+                vecs = self.models.embed(batch_texts)
+                for idx, vec in zip(batch_indices, vecs):
+                    embeddings_by_idx[idx] = [float(v) for v in vec]
+
+        prepared = []
+        uploaded = []
+        try:
+            for idx, item in enumerate(extracted):
+                fig_id = str(uuid4())
+                ext = "jpg" if item["mime_type"] == "image/jpeg" else "png"
+                storage_path = f"figures/{doc['id']}/{fig_id}.{ext}"
+                provider = self._upload_figure_bytes(storage_path, item["data"], item["mime_type"])
+                uploaded.append({"storage_path": storage_path, "storage_provider": provider})
+                prepared.append({
+                    "id": fig_id,
+                    "document_id": doc["id"],
+                    "user_id": doc["user_id"],
+                    "index_version": doc["index_version"],
+                    "page": item["page"],
+                    "ordinal": item["ordinal"],
+                    "kind": item["kind"],
+                    "figure_label": item["figure_label"],
+                    "caption": item["caption"],
+                    "storage_path": storage_path,
+                    "storage_provider": provider,
+                    "mime_type": item["mime_type"],
+                    "width": item["width"],
+                    "height": item["height"],
+                    "embedding": embeddings_by_idx.get(idx),
+                })
+        except Exception:
+            self._delete_figure_objects(uploaded)
+            raise
+        return prepared
+
     def _get_stream_conn(self):
         stream_conn = getattr(self, "_stream_conn", None)
         if stream_conn is None or stream_conn.closed:
@@ -489,11 +561,27 @@ class Pipeline:
                 embeddings = self.models.embed([chunk["content"] for chunk in batch])
                 self.document(job)
                 self.vectors.upsert(job["user_id"], doc["id"], doc["index_version"], batch, embeddings)
+        prepared_figures = []
+        if doc["file_type"] == "pdf" and not question_image:
+            try:
+                self.document(job)
+                prepared_figures = self._prepare_pdf_figures(doc, bytes(data), chunks)
+            except Cancelled:
+                raise
+            except Exception as exc:
+                LOG.warning("pdf_figure_extract_failed doc_id=%s error_type=%s", doc["id"], type(exc).__name__)
+                prepared_figures = []
+        old_figure_objects = []
         try:
             with self.conn.transaction():
                 guard(self.conn, job)
                 self.conn.execute("select id from public.documents where id=%s for update", (doc["id"],))
                 self.document(job)
+                old_figure_objects = self.conn.execute(
+                    "select storage_path,storage_provider from public.document_figures where document_id=%s",
+                    (doc["id"],),
+                ).fetchall()
+                self.conn.execute("delete from public.document_figures where document_id=%s", (doc["id"],))
                 self.conn.execute("delete from public.document_chunks where document_id=%s", (doc["id"],))
                 for chunk in chunks:
                     self.conn.execute(
@@ -511,12 +599,40 @@ class Pipeline:
                             chunk["paragraph"],
                         ),
                     )
+                for fig in prepared_figures:
+                    self.conn.execute(
+                        """insert into public.document_figures(
+                            id,document_id,user_id,index_version,page,ordinal,kind,figure_label,
+                            caption,storage_path,storage_provider,mime_type,width,height,embedding
+                        ) values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (
+                            fig["id"],
+                            fig["document_id"],
+                            fig["user_id"],
+                            fig["index_version"],
+                            fig["page"],
+                            fig["ordinal"],
+                            fig["kind"],
+                            fig["figure_label"],
+                            fig["caption"],
+                            fig["storage_path"],
+                            fig["storage_provider"],
+                            fig["mime_type"],
+                            fig["width"],
+                            fig["height"],
+                            fig["embedding"],
+                        ),
+                    )
                 self.conn.execute("update public.documents set status='ready',error=null where id=%s", (doc["id"],))
                 finish(self.conn, job)
         except Cancelled:
+            if prepared_figures:
+                self._delete_figure_objects(prepared_figures)
             if not question_image:
                 self.vectors.delete(job["user_id"], doc["id"])
             raise
+        if old_figure_objects:
+            self._delete_figure_objects(old_figure_objects)
 
     def delete(self, job):
         doc = self.conn.execute(
@@ -527,9 +643,16 @@ class Pipeline:
             return
         self.vectors.delete(job["user_id"], doc["id"], doc["vector_collection"])
         self._delete_document_object(doc)
+        figure_rows = self.conn.execute(
+            "select storage_path,storage_provider from public.document_figures where document_id=%s",
+            (doc["id"],),
+        ).fetchall()
+        if figure_rows:
+            self._delete_figure_objects(figure_rows)
         with self.conn.transaction():
             guard(self.conn, job)
             self.conn.execute("select id from public.documents where id=%s for update", (doc["id"],))
+            self.conn.execute("delete from public.document_figures where document_id=%s", (doc["id"],))
             self.conn.execute("delete from public.document_chunks where document_id=%s", (doc["id"],))
             self.conn.execute("update public.documents set status='deleted',error=null where id=%s", (doc["id"],))
             finish(self.conn, job)
@@ -916,6 +1039,7 @@ class Pipeline:
         candidates = []
         vector_scores = {}
         carried_chunks = []
+        query_vector = None
         if non_image_doc_ids:
             emit_trace(
                 f"Đang tra cứu kho học liệu ({SUBJECTS[effective_subject]})…"
@@ -923,6 +1047,7 @@ class Pipeline:
                 else "Đang tra cứu kho học liệu…"
             )
             vector = self.models.embed([search_query], query=True)[0]
+            query_vector = vector
             hits = self.vectors.search(job["user_id"], non_image_doc_ids, non_image_versions, vector, non_image_owners)
             for hit in hits:
                 point = hit.payload or {}
@@ -1330,8 +1455,41 @@ class Pipeline:
                 }
                 for item in used_web
             ]
-            if not generated or answer == NO_EVIDENCE:
+            if not generated or answer == NO_EVIDENCE or is_scope_refusal(answer):
                 illustrations = []
+            else:
+                cited_curriculum = [item for item in used if not item.get("url") and not item.get("question_image")]
+                figure_sources = cited_curriculum or [
+                    item for item in selected if not item.get("url") and not item.get("question_image")
+                ]
+                figure_ref_hit = bool(
+                    FIGURE_REF_RE.search(answer)
+                    or any(FIGURE_REF_RE.search(item.get("content") or "") for item in figure_sources[:4])
+                )
+                if figure_sources and (want_illustrations or figure_ref_hit):
+                    try:
+                        doc_figures = select_document_figures(
+                            self.conn,
+                            topic_question or question,
+                            figure_sources,
+                            query_embedding=query_vector,
+                            limit=2,
+                        )
+                    except Exception as exc:
+                        LOG.warning("select_document_figures_failed error_type=%s", type(exc).__name__)
+                        doc_figures = []
+                    if doc_figures:
+                        combined_images = []
+                        seen_thumbs = set()
+                        for img in doc_figures + illustrations:
+                            thumb = img.get("thumbnail")
+                            if not thumb or thumb in seen_thumbs:
+                                continue
+                            seen_thumbs.add(thumb)
+                            combined_images.append({**img, "label": f"I{len(combined_images) + 1}"})
+                            if len(combined_images) >= 2:
+                                break
+                        illustrations = combined_images
             if web_sources or illustrations or mode in ("search", "research"):
                 self.conn.execute(
                     "update public.messages set web_sources=%s where id=%s",

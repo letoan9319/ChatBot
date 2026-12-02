@@ -524,6 +524,41 @@ async function handle(request: NextRequest) {
       });
     }
     if (resource === "documents") {
+      if (method === "GET" && rawId && action === "figures" && parts.length === 4) {
+        const id = uuid.parse(rawId);
+        const figureId = uuid.parse(parts[3]);
+        const { data: fig, error } = await db.rpc("app_document_figure", {
+          p_document_id: id,
+          p_figure_id: figureId,
+        });
+        checkRepository(error);
+        if (!fig) throw new ApiError(404, "Không tìm thấy hình minh họa.");
+        let signedUrl: string;
+        if (fig.storage_provider === "r2") {
+          if (!isR2Configured()) {
+            throw new ApiError(503, "Dịch vụ lưu trữ tệp R2 chưa được cấu hình.");
+          }
+          const { error: opError } = await db.rpc("app_consume_storage_op", {
+            p_kind: "class_b",
+            p_count: 1,
+          });
+          check(opError);
+          signedUrl = createR2SignedDownloadUrl(fig.storage_path, {
+            expiresSeconds: 300,
+          });
+        } else {
+          const { data: signed, error: signError } = await db.storage.from("documents").createSignedUrl(
+            fig.storage_path,
+            300,
+          );
+          check(signError);
+          if (!signed?.signedUrl) throw new ApiError(404, "Hình minh họa không còn khả dụng.");
+          signedUrl = signed.signedUrl;
+        }
+        const response = NextResponse.redirect(signedUrl, 307);
+        response.headers.set("Cache-Control", "private, max-age=120");
+        return response;
+      }
       if (method === "GET" && rawId && parts.length <= 3 && (!action || action === "file" || action === "ocr")) {
         const id = uuid.parse(rawId);
         if (action === "ocr") {
