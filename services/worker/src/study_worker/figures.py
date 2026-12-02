@@ -133,13 +133,28 @@ def _find_bbox_caption(rect: pymupdf.Rect, text_blocks: list[tuple]) -> tuple[st
     return label, combined[:320]
 
 
-def _encode_pixmap_to_bytes(doc: pymupdf.Document, xref: int, *, max_dim: int = 1400) -> tuple[bytes, str, int, int] | None:
+def _encode_pixmap_to_bytes(
+    doc: pymupdf.Document,
+    xref: int,
+    *,
+    smask: int = 0,
+    max_dim: int = 1400,
+) -> tuple[bytes, str, int, int] | None:
     pix = pymupdf.Pixmap(doc, xref)
     try:
-        if pix.alpha or pix.colorspace is None or pix.colorspace.n > 3:
+        if pix.colorspace is None or pix.colorspace.n != 3:
             rgb = pymupdf.Pixmap(pymupdf.csRGB, pix)
             pix = None
             pix = rgb
+        if smask > 0 and not pix.alpha:
+            mask = pymupdf.Pixmap(doc, smask)
+            try:
+                if mask.colorspace is not None and mask.colorspace.n == 1 and not mask.alpha and mask.width == pix.width and mask.height == pix.height:
+                    composed = pymupdf.Pixmap(pix, mask)
+                    pix = None
+                    pix = composed
+            finally:
+                mask = None
         if max(pix.width, pix.height) > max_dim:
             scale = max_dim / max(pix.width, pix.height)
             new_w = max(1, int(round(pix.width * scale)))
@@ -148,8 +163,9 @@ def _encode_pixmap_to_bytes(doc: pymupdf.Document, xref: int, *, max_dim: int = 
             pix = scaled
         if pix.width < 90 or pix.height < 90:
             return None
-        data = pix.tobytes("jpeg", jpg_quality=85)
-        return data, "image/jpeg", pix.width, pix.height
+        if pix.alpha:
+            return pix.tobytes("png"), "image/png", pix.width, pix.height
+        return pix.tobytes("jpeg", jpg_quality=85), "image/jpeg", pix.width, pix.height
     finally:
         pix = None
 
@@ -213,7 +229,7 @@ def extract_pdf_figures(
             for img in page.get_images(full=True):
                 if embedded_count >= max_embedded:
                     break
-                xref = img[0]
+                xref, smask = img[0], img[1]
                 if xref in seen_xrefs or xref_pages.get(xref, 0) >= repeated_threshold:
                     continue
                 rects = page.get_image_rects(xref)
@@ -227,7 +243,10 @@ def extract_pdf_figures(
                     continue
                 if (rect.width * rect.height) / page_area >= 0.72:
                     continue
-                encoded = _encode_pixmap_to_bytes(doc, xref)
+                try:
+                    encoded = _encode_pixmap_to_bytes(doc, xref, smask=smask)
+                except Exception:
+                    continue
                 if not encoded:
                     continue
                 seen_xrefs.add(xref)

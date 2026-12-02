@@ -50,6 +50,10 @@ def test_extract_pdf_figures_captures_multiple_images_with_bbox_captions_and_sca
 
     page1.insert_image(pymupdf.Rect(500, 30, 530, 60), stream=icon)
 
+    rgba_data = bytes([10, 120, 220, 180]) * (180 * 120)
+    rgba_pix = pymupdf.Pixmap(pymupdf.csRGB, 180, 120, rgba_data, True)
+    page1.insert_image(pymupdf.Rect(340, 60, 520, 180), stream=rgba_pix.tobytes("png"))
+
     # Page 2: full-page scan image (no embedded sub-figure), but OCR chunk on page 2 references Figure 2.1
     page2 = doc.new_page(width=595, height=842)
     full_scan = _solid_png_bytes(595, 842, (240, 240, 235))
@@ -65,11 +69,12 @@ def test_extract_pdf_figures_captures_multiple_images_with_bbox_captions_and_sca
     embedded = [item for item in extracted if item["kind"] == "embedded"]
     snapshots = [item for item in extracted if item["kind"] == "page_snapshot"]
 
-    assert len(embedded) == 2
+    assert len(embedded) == 3
     assert embedded[0]["figure_label"] == "Hình 1.1"
     assert "Do thi ham bac ba" in embedded[0]["caption"]
     assert embedded[1]["figure_label"] == "Hình 1.2"
     assert "Vecto tiep tuyen" in embedded[1]["caption"]
+    assert any(item["mime_type"] == "image/png" for item in embedded)
 
     assert len(snapshots) == 1
     assert snapshots[0]["page"] == 2

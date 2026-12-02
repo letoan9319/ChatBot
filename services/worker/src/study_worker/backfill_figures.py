@@ -99,72 +99,84 @@ def main(argv=None):
         LOG.info("backfill_docs count=%d dry_run=%s", len(docs), args.dry_run)
 
         total_figures = 0
+        total_embedded = 0
+        total_snapshots = 0
+        failed_docs = 0
         for doc in docs:
-            chunks = conn.execute(
-                "select page, content from public.document_chunks where document_id=%s and index_version=%s order by ordinal",
-                (doc["id"], doc["index_version"]),
-            ).fetchall()
-            chunk_fig_pages = pages_with_figure_refs(chunks)
-            with _open_stream(doc, r2, storage) as resp:
-                resp.raise_for_status()
-                pdf_bytes = resp.read()
-            extracted = extract_pdf_figures(pdf_bytes, chunk_figure_pages=chunk_fig_pages)
-            emb_cnt = sum(1 for item in extracted if item["kind"] == "embedded")
-            snap_cnt = sum(1 for item in extracted if item["kind"] == "page_snapshot")
-            LOG.info(
-                "doc=%s name=%r embedded=%d snapshots=%d chunk_fig_pages=%d",
-                doc["id"], doc["name"], emb_cnt, snap_cnt, len(chunk_fig_pages),
-            )
-            total_figures += len(extracted)
-            if args.dry_run or not extracted:
-                continue
-
-            embeddings_by_idx: dict[int, list[float]] = {}
-            if models is not None:
-                captions_idx = [i for i, item in enumerate(extracted) if item.get("caption")]
-                for start in range(0, len(captions_idx), 8):
-                    batch_indices = captions_idx[start : start + 8]
-                    vecs = models.embed([extracted[i]["caption"] for i in batch_indices])
-                    for idx, vec in zip(batch_indices, vecs):
-                        embeddings_by_idx[idx] = [float(v) for v in vec]
-
-            rows = []
             try:
-                for idx, item in enumerate(extracted):
-                    fig_id = str(uuid4())
-                    ext = "jpg" if item["mime_type"] == "image/jpeg" else "png"
-                    storage_path = f"figures/{doc['id']}/{fig_id}.{ext}"
-                    provider = _upload_bytes(storage_path, item["data"], item["mime_type"], r2, storage)
-                    rows.append((
-                        fig_id, doc["id"], doc["user_id"], doc["index_version"],
-                        item["page"], item["ordinal"], item["kind"], item["figure_label"],
-                        item["caption"], storage_path, provider, item["mime_type"],
-                        item["width"], item["height"], embeddings_by_idx.get(idx),
-                    ))
-                old_rows = conn.execute(
-                    "select storage_path, storage_provider from public.document_figures where document_id=%s",
-                    (doc["id"],),
+                chunks = conn.execute(
+                    "select page, content from public.document_chunks where document_id=%s and index_version=%s order by ordinal",
+                    (doc["id"], doc["index_version"]),
                 ).fetchall()
-                with conn.transaction():
-                    conn.execute("delete from public.document_figures where document_id=%s", (doc["id"],))
-                    for row in rows:
-                        conn.execute(
-                            """insert into public.document_figures(
-                                id,document_id,user_id,index_version,page,ordinal,kind,figure_label,
-                                caption,storage_path,storage_provider,mime_type,width,height,embedding
-                            ) values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                            row,
-                        )
-                if old_rows:
-                    _delete_objects(old_rows, r2, storage)
-            except Exception:
-                _delete_objects(
-                    [{"storage_path": r[9], "storage_provider": r[10]} for r in rows],
-                    r2,
-                    storage,
+                chunk_fig_pages = pages_with_figure_refs(chunks)
+                with _open_stream(doc, r2, storage) as resp:
+                    resp.raise_for_status()
+                    pdf_bytes = resp.read()
+                extracted = extract_pdf_figures(pdf_bytes, chunk_figure_pages=chunk_fig_pages)
+                emb_cnt = sum(1 for item in extracted if item["kind"] == "embedded")
+                snap_cnt = sum(1 for item in extracted if item["kind"] == "page_snapshot")
+                LOG.info(
+                    "doc=%s name=%r embedded=%d snapshots=%d chunk_fig_pages=%d",
+                    doc["id"], doc["name"], emb_cnt, snap_cnt, len(chunk_fig_pages),
                 )
-                raise
-        LOG.info("backfill_done total_figures=%d", total_figures)
+                total_figures += len(extracted)
+                total_embedded += emb_cnt
+                total_snapshots += snap_cnt
+                if args.dry_run or not extracted:
+                    continue
+
+                embeddings_by_idx: dict[int, list[float]] = {}
+                if models is not None:
+                    captions_idx = [i for i, item in enumerate(extracted) if item.get("caption")]
+                    for start in range(0, len(captions_idx), 8):
+                        batch_indices = captions_idx[start : start + 8]
+                        vecs = models.embed([extracted[i]["caption"] for i in batch_indices])
+                        for idx, vec in zip(batch_indices, vecs):
+                            embeddings_by_idx[idx] = [float(v) for v in vec]
+
+                rows = []
+                try:
+                    for idx, item in enumerate(extracted):
+                        fig_id = str(uuid4())
+                        ext = "jpg" if item["mime_type"] == "image/jpeg" else "png"
+                        storage_path = f"figures/{doc['id']}/{fig_id}.{ext}"
+                        provider = _upload_bytes(storage_path, item["data"], item["mime_type"], r2, storage)
+                        rows.append((
+                            fig_id, doc["id"], doc["user_id"], doc["index_version"],
+                            item["page"], item["ordinal"], item["kind"], item["figure_label"],
+                            item["caption"], storage_path, provider, item["mime_type"],
+                            item["width"], item["height"], embeddings_by_idx.get(idx),
+                        ))
+                    old_rows = conn.execute(
+                        "select storage_path, storage_provider from public.document_figures where document_id=%s",
+                        (doc["id"],),
+                    ).fetchall()
+                    with conn.transaction():
+                        conn.execute("delete from public.document_figures where document_id=%s", (doc["id"],))
+                        for row in rows:
+                            conn.execute(
+                                """insert into public.document_figures(
+                                    id,document_id,user_id,index_version,page,ordinal,kind,figure_label,
+                                    caption,storage_path,storage_provider,mime_type,width,height,embedding
+                                ) values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                row,
+                            )
+                    if old_rows:
+                        _delete_objects(old_rows, r2, storage)
+                except Exception:
+                    _delete_objects(
+                        [{"storage_path": r[9], "storage_provider": r[10]} for r in rows],
+                        r2,
+                        storage,
+                    )
+                    raise
+            except Exception as exc:
+                failed_docs += 1
+                LOG.warning("doc_failed doc=%s name=%r error=%s", doc["id"], doc["name"], exc)
+        LOG.info(
+            "backfill_done total_figures=%d embedded=%d snapshots=%d failed_docs=%d",
+            total_figures, total_embedded, total_snapshots, failed_docs,
+        )
     finally:
         with suppress(Exception):
             conn.close()
