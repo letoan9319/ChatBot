@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import httpx
 import psycopg
+from psycopg.rows import dict_row
 
 from .config import Settings
 from .figures import extract_pdf_figures, pages_with_figure_refs
@@ -58,7 +59,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    settings = Settings.from_env()
+    settings = Settings.load()
     models = None if (args.no_embed or args.dry_run) else create_models(settings)
     r2 = (
         R2Client(
@@ -76,7 +77,7 @@ def main(argv=None):
         storage_headers["Authorization"] = f"Bearer {settings.supabase_key}"
     storage = httpx.Client(base_url=settings.supabase_url.rstrip("/"), timeout=60, headers=storage_headers)
 
-    conn = psycopg.connect(settings.database_url, row_factory=psycopg.rows.dict_row)
+    conn = psycopg.connect(settings.database_url, row_factory=dict_row)
     try:
         where = ["d.status = 'ready'", "d.file_type = 'pdf'"]
         params: list = []
