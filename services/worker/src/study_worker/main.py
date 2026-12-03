@@ -1114,7 +1114,17 @@ class Pipeline:
                         min_score=getattr(self.settings, "min_score", 0.35),
                         vector_scores=vector_scores,
                     )
-            if history:
+            question_subject = detect_explicit_subject(question)
+            should_carry_over = (
+                bool(history)
+                and (
+                    query != question
+                    or bool(STUDENT_WORK_CHECK.search(question))
+                    or not extract_topic_phrase(question)
+                )
+                and question_subject in (None, effective_subject)
+            )
+            if should_carry_over:
                 carried_chunks = self.carry_over_chunks(
                     job,
                     history,
@@ -1459,19 +1469,16 @@ class Pipeline:
                 illustrations = []
             else:
                 cited_curriculum = [item for item in used if not item.get("url") and not item.get("question_image")]
-                figure_sources = cited_curriculum or [
-                    item for item in selected if not item.get("url") and not item.get("question_image")
-                ]
                 figure_ref_hit = bool(
                     FIGURE_REF_RE.search(answer)
-                    or any(FIGURE_REF_RE.search(item.get("content") or "") for item in figure_sources[:4])
+                    or any(FIGURE_REF_RE.search(item.get("content") or "") for item in cited_curriculum[:4])
                 )
-                if figure_sources and (want_illustrations or figure_ref_hit):
+                if cited_curriculum and (want_illustrations or figure_ref_hit):
                     try:
                         doc_figures = select_document_figures(
                             self.conn,
                             topic_question or question,
-                            figure_sources,
+                            cited_curriculum,
                             query_embedding=query_vector,
                             limit=2,
                         )

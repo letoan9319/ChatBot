@@ -111,8 +111,8 @@ def test_select_document_figures_ranks_exact_label_and_embedding_similarity():
             "ordinal": 0,
             "kind": "embedded",
             "figure_label": "Hình 1.1",
-            "caption": "Hình 1.1: Đồ thị đạo hàm cấp một",
-            "embedding": [1.0, 0.0, 0.0],
+            "caption": "Hình 1.1: Đồ thị đạo hàm cấp một và tiếp tuyến",
+            "embedding": [0.6, 0.5, 0.0],
             "document_name": "Giai_tich_1.pdf",
         },
         {
@@ -156,3 +156,45 @@ def test_select_document_figures_ranks_exact_label_and_embedding_similarity():
     assert picked[0]["label"] == "I1"
     # Far page (page 25) should be excluded.
     assert all(fig3_id not in item["thumbnail"] for item in picked)
+
+
+def test_select_document_figures_rejects_off_topic_figures_even_on_same_page():
+    doc_id = "22222222-2222-4222-8222-222222222222"
+    fig_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    conn = _FakeConn([
+        {
+            "id": fig_id,
+            "document_id": doc_id,
+            "page": 6,
+            "ordinal": 0,
+            "kind": "embedded",
+            "figure_label": None,
+            "caption": "Độ dốc của tiếp tuyến đường cong y = f(x) tại điểm M",
+            "embedding": [1.0, 0.0, 0.0],
+            "document_name": "Dao ham - Vi phan (1).pdf",
+        },
+    ])
+
+    selected_chunks = [
+        {"document_id": doc_id, "page": 6, "content": "Độ dốc của tiếp tuyến đường cong y = f(x)."}
+    ]
+    # Off-topic physics question with orthogonal embedding must NOT receive calculus figures.
+    off_topic = select_document_figures(
+        conn,
+        "Phân tích lực căng dây và lực quán tính trong hệ quy chiếu đứng yên kèm hình minh họa",
+        selected_chunks,
+        query_embedding=[0.0, 1.0, 0.0],
+        limit=2,
+    )
+    assert off_topic == []
+
+    # Matching calculus question still retrieves the exact figure.
+    on_topic = select_document_figures(
+        conn,
+        "Ý nghĩa hình học của tiếp tuyến đường cong là gì?",
+        selected_chunks,
+        query_embedding=[0.9, 0.1, 0.0],
+        limit=2,
+    )
+    assert len(on_topic) == 1
+    assert on_topic[0]["thumbnail"] == f"/api/documents/{doc_id}/figures/{fig_id}"

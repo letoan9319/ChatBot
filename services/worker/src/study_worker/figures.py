@@ -351,7 +351,7 @@ def select_document_figures(
 
     chunk_text = " ".join(str(item.get("content") or "")[:500] for item in curriculum[:4])
     ref_labels = extract_figure_refs(f"{question} {chunk_text}")
-    query_tokens = _lexical_tokens(f"{question} {chunk_text}")
+    question_tokens = _lexical_tokens(question)
 
     scored = []
     for row in rows:
@@ -369,6 +369,15 @@ def select_document_figures(
         if exact_page_rank is None and not adjacent_page and not exact_ref:
             continue
 
+        fig_embedding = row.get("embedding")
+        sim = cosine_similarity(query_embedding, fig_embedding)
+        cap_tokens = _lexical_tokens(row.get("caption") or "")
+        q_overlap = len(question_tokens & cap_tokens)
+
+        # Require real topical relevance so page/type matches alone cannot attach off-topic figures.
+        if (cap_tokens or fig_embedding) and not (exact_ref or sim >= 0.45 or q_overlap >= 1):
+            continue
+
         score = 0.0
         if exact_ref:
             score += 10.0
@@ -378,15 +387,10 @@ def select_document_figures(
             score += 1.0
         if row.get("kind") == "embedded":
             score += 1.2
-
-        sim = cosine_similarity(query_embedding, row.get("embedding"))
         if sim > 0.0:
             score += 5.0 * sim
-
-        cap_tokens = _lexical_tokens(row.get("caption") or "")
-        overlap = len(query_tokens & cap_tokens)
-        if overlap:
-            score += min(3.0, 0.65 * overlap)
+        if q_overlap:
+            score += min(3.0, 0.85 * q_overlap)
 
         if score < 3.0:
             continue
