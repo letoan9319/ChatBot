@@ -11,7 +11,7 @@
 .modes, .workspace { display: grid; gap: 16px; }
 .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 24px; }
 .workspace { grid-template-columns: minmax(13rem, 1fr) minmax(0, 2.55fr); align-items: start; }
-.detail { min-width: 0; }
+.detail { min-width: 0; display: grid; gap: 14px; }
 
 .scene {
   height: clamp(92px, 14vw, 165px);
@@ -39,7 +39,8 @@
   .plans button { transition: transform .15s ease, background-color .18s, box-shadow .18s; }
   .plans button:active:not(:disabled) { transform: scale(.98); }
   .steps li span { transition: background-color .2s, border-color .2s; }
-  .card progress::-webkit-progress-value { transition: width .3s ease-out; }
+  .card progress::-webkit-progress-value,
+  .headerProgress progress::-webkit-progress-value { transition: width .3s ease-out; }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .modes button:hover:not(:disabled), .templates button:hover:not(:disabled),
@@ -72,7 +73,7 @@
 .modes button { align-content: start; min-height: 108px; padding: 18px 20px; }
 .modes strong { font-size: 1.08rem; font-weight: 750; }
 .modes span, .saved li span, .meta { color: var(--muted); font-weight: 500; }
-.saved, .state, .plans fieldset {
+.saved, .state, .plans fieldset, .planHeader, .checklistCard {
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -82,17 +83,23 @@
 .saved h2, .state h2 { margin: 0 0 12px; font-size: 1.12rem; font-weight: 750; }
 .saved button { width: 100%; overflow-wrap: anywhere; }
 .saved ul { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
+.planFilter { display: block; margin-top: 10px; }
 .state p { margin: 0; color: var(--muted); }
 .state button { margin-top: 12px; }
-.message { padding: 10px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.message { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
 
-.plans form, .plans fieldset { display: grid; gap: 14px; }
+.plans form, .plans fieldset, .tabForm, .planShell, .tabPanel { display: grid; gap: 14px; }
+.tabPanel[hidden] { display: none; }
 .plans form > button { justify-self: start; }
 .plans fieldset { margin: 0; }
 .plans legend { padding-inline: 6px; font-weight: 750; }
-.plans fieldset nav, .plans fieldset > div:not(.sources) { display: flex; flex-wrap: wrap; gap: 8px; }
+.plans fieldset nav, .plans fieldset > div:not(.sources):not(.sourceControls):not(.noteSourceGrid):not(.summaryHeader):not(.summaryPreview):not(.chapterPicker) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .plans fieldset label { display: grid; gap: 5px; font-weight: 650; }
-.plans input:not([type="checkbox"]), .plans textarea, .plans select {
+.plans input:not([type="checkbox"]):not([type="radio"]), .plans textarea, .plans select {
   width: 100%;
   min-height: 42px;
   padding: 8px 12px;
@@ -103,14 +110,93 @@
   font-weight: 500;
 }
 .plans textarea { min-height: 76px; resize: vertical; }
+
+.chapterPicker { display: grid; gap: 10px; }
+.fieldLabel { font-weight: 650; }
+.chapterGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.plans .chapterOption {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  color: var(--text);
+  text-align: left;
+}
+.plans .chapterOption strong { font-size: .95rem; font-weight: 750; }
+.chapterTag {
+  justify-self: start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.chapterOption[aria-pressed="true"] .chapterTag {
+  border-color: var(--green-strong-line);
+  color: var(--primary-ink);
+}
+.chapterDesc {
+  color: var(--muted);
+  font-size: .84rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.chapterOption[aria-pressed="true"] .chapterDesc { color: var(--primary-ink); }
+.chapterDetail {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  font-size: .875rem;
+}
+.chapterDetail p { margin: 0; }
+.chapterDetail ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+}
+
+.sourceControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 16px;
+}
+.sourceSearch { flex: 1 1 14rem; }
+.plans fieldset .inlineToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.inlineToggle input { flex-shrink: 0; accent-color: var(--primary-edge); }
+
 .sources { max-height: 15rem; overflow: auto; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; }
 .plans fieldset .check { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; overflow-wrap: anywhere; }
 .check + .check { border-top: 1px solid var(--line); }
 .check input { flex-shrink: 0; accent-color: var(--primary-edge); }
+.sourceItem { display: grid; gap: 2px; min-width: 0; }
+.sourceMeta { font-size: .8125rem; font-weight: 500; color: var(--muted); }
 .plans a { color: var(--primary-edge); text-decoration: underline; }
 
 .plans .card { gap: 6px; }
-.card progress {
+.card progress, .headerProgress progress {
   width: 100%;
   height: 6px;
   border: 0;
@@ -119,13 +205,200 @@
   background: var(--line);
   appearance: none;
 }
-.card progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
-.card progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
-.card progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; }
-.saved li .review { justify-self: start; padding: 1px 8px; border-radius: 999px; font-size: .8125rem; font-weight: 650; }
+.card progress::-webkit-progress-bar, .headerProgress progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+.card progress::-webkit-progress-value, .headerProgress progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
+.card progress::-moz-progress-bar, .headerProgress progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; }
+
+.review, .subjectBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: .8125rem;
+  font-weight: 650;
+}
+.subjectBadge { background: var(--neutral-hover); color: var(--text); }
+.review[data-tone="none"] { background: var(--neutral-hover); color: var(--muted); }
 .review[data-tone="overdue"] { background: var(--danger-soft); color: var(--danger-ink); }
 .review[data-tone="today"] { background: var(--warning-soft); color: var(--warning-ink); }
 .review[data-tone="upcoming"] { background: var(--primary-soft); color: var(--primary-ink); }
+
+.planHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 18px;
+}
+.planHeaderMain { flex: 1 1 18rem; min-width: 0; display: grid; gap: 8px; }
+.planTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.planTitleRow h2 { margin: 0; font-size: 1.2rem; font-weight: 750; overflow-wrap: anywhere; }
+.headerProgress { display: grid; gap: 5px; max-width: 24rem; }
+.headerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.unsavedBar, .syncNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.unsavedActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.alertBox {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
+.planTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-alt);
+}
+.plans .planTab {
+  flex: 1 1 8.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 650;
+}
+.plans .planTab:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+.plans .planTab[aria-selected="true"] {
+  border-color: var(--green-strong-line);
+  background: var(--surface);
+  color: var(--primary-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+}
+.tabBadge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--neutral-hover);
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.tabBadge[data-urgent="true"] {
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+
+.checklistCard { display: grid; gap: 10px; }
+.checklistHeader { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.checklistHeader strong { font-size: 1rem; font-weight: 750; }
+.checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plans .stepButton {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: .875rem;
+  text-align: left;
+}
+.plans .stepButton[data-done="true"] {
+  border-color: var(--green-strong-line);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+.stepState {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.stepButton[data-done="true"] .stepState {
+  border-color: var(--green-strong-line);
+  color: var(--primary-ink);
+}
+
+.noteSourceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.noteList {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.noteItem {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-alt);
+}
+.noteBody { overflow-wrap: anywhere; }
+.noteBody p { margin: 0; }
+.noteBody p + p { margin-top: 6px; }
+.noteFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: .875rem;
+}
+
+.summaryHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.summaryPreview {
+  min-height: 7rem;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  overflow-wrap: anywhere;
+}
+.summaryPreview p:first-child { margin-top: 0; }
+.summaryPreview p:last-child { margin-bottom: 0; }
 
 .subheading { margin: 20px 0 10px; font-size: 1rem; font-weight: 750; }
 .templates { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 10px; }
@@ -150,7 +423,7 @@
 .steps li[aria-current="step"] span { background: var(--primary); border-color: var(--primary-edge); color: var(--on-primary); }
 .steps li[data-done="true"] span { background: var(--primary-soft); border-color: var(--green-strong-line); color: var(--primary-ink); }
 
-.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .legacy { margin: 16px 0; }
 .dueBanner {
   display: flex;
@@ -167,10 +440,13 @@
 .dueBanner h2 { margin: 0; font-size: 1.05rem; font-weight: 750; color: var(--primary-ink); }
 .dueBanner p { margin: 2px 0 0; color: var(--primary-ink); }
 .plans .danger { margin-left: auto; border-color: var(--danger-line); color: var(--danger-ink); }
-.plans .danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
+.plans .dangerInline { border-color: var(--danger-line); color: var(--danger-ink); }
+.plans .danger:hover:not(:disabled),
+.plans .dangerInline:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
 
-@media (max-width: 660px) {
-  .workspace, .modes { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 720px) {
+  .workspace, .modes, .noteSourceGrid, .chapterGrid { grid-template-columns: minmax(0, 1fr); }
   .modes { gap: 8px; margin-bottom: 16px; }
   .modes button { min-height: 0; padding: 12px 14px; }
+  .plans .planTab { flex: 1 1 calc(50% - 6px); }
 }
