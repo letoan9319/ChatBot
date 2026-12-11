@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  addDays, contentFromTemplate, emptyPlanContent, learningPlanSchema, lessons, localDate, planProgress,
-  planTemplates, reviewStatus, sortByReview,
+  addDays, contentFromTemplate, emptyPlanContent, findChapterByTopic, hasUnsavedDocuments, isValidChapterTopic,
+  learningPlanSchema, lessons, localDate, parseNoteSource, planProgress, planTemplates, reviewStatus, selfStudySteps,
+  selfStudyTutorPrompt, sortByReview, sortSourcesForSubject, subjectChapterTopics,
 } from "./learning-plan";
 
 describe("learning plan helpers", () => {
@@ -44,5 +45,84 @@ describe("learning plan helpers", () => {
       expect(contentFromTemplate(template, "self", "2026-11-27").baseline).toBe("");
     }
     expect(contentFromTemplate(null, "self", "2026-11-27")).toEqual(emptyPlanContent);
+  });
+
+  it("reports self-study checklist steps with target tabs", () => {
+    const steps = selfStudySteps({
+      ...emptyPlanContent,
+      documents: ["318b12a1-0c59-45a3-bd28-5304d98b92e9"],
+      summary: "Tóm tắt",
+    }, 3);
+    expect(steps.map(item => [item.id, item.done, item.tab])).toEqual([
+      ["documents", true, "overview"],
+      ["cards", true, "cards"],
+      ["notes", false, "notes"],
+      ["summary", true, "notes"],
+      ["assessment", false, "overview"],
+    ]);
+  });
+
+  it("detects unsaved document changes regardless of order", () => {
+    const a = "318b12a1-0c59-45a3-bd28-5304d98b92e9";
+    const b = "2b1e0a3c-5f64-48d8-a4a1-4b27a116f18e";
+    expect(hasUnsavedDocuments([a, b], [b, a])).toBe(false);
+    expect(hasUnsavedDocuments([a], [a, b])).toBe(true);
+    expect(hasUnsavedDocuments([a], [b])).toBe(true);
+  });
+
+  it("sorts ready sources by selected first, then matching subject, then others", () => {
+    const items = [
+      { id: "p1", subject: "physics" },
+      { id: "c1", subject: "calculus" },
+      { id: "l1", subject: "linear-algebra" },
+      { id: "p2", subject: "physics" },
+    ];
+    expect(sortSourcesForSubject(items, ["l1"], "physics").map(item => item.id)).toEqual(["l1", "p1", "p2", "c1"]);
+  });
+
+  it("parses direct document ids and study document links with optional chunk ids", () => {
+    const docId = "318b12a1-0c59-45a3-bd28-5304d98b92e9";
+    const chunkId = "2b1e0a3c-5f64-48d8-a4a1-4b27a116f18e";
+    const allowed = new Set([docId]);
+    expect(parseNoteSource("", allowed)).toEqual({ ok: true, source: null, chunk: null });
+    expect(parseNoteSource(docId, allowed)).toEqual({ ok: true, source: docId, chunk: null });
+    expect(parseNoteSource(`/study/documents/${docId}?chunk=${chunkId}`, allowed)).toEqual({ ok: true, source: docId, chunk: chunkId });
+    expect(parseNoteSource(`https://example.com/study/documents/${docId}`, allowed)).toEqual({ ok: true, source: docId, chunk: null });
+    expect(parseNoteSource(chunkId, allowed)).toEqual({ ok: false });
+    expect(parseNoteSource(`/study/documents/${docId}?chunk=invalid`, allowed)).toEqual({ ok: false });
+  });
+
+  it("builds tutor prompts for selected documents and shared library fallback", () => {
+    expect(selfStudyTutorPrompt("Đạo hàm", "Giải tích", true)).toContain("tài liệu đã chọn");
+    expect(selfStudyTutorPrompt("Đạo hàm", "Giải tích", false)).toContain("giáo trình môn Giải tích");
+  });
+
+  it("restricts self-study plan topics to suggested chapters of the chosen subject", () => {
+    const calcChapters = subjectChapterTopics("calculus");
+    const laChapters = subjectChapterTopics("linear-algebra");
+    expect(calcChapters).toHaveLength(8);
+    expect(findChapterByTopic("calculus", calcChapters[2].topic)?.number).toBe(3);
+    expect(isValidChapterTopic("calculus", calcChapters[0].topic)).toBe(true);
+    expect(isValidChapterTopic("calculus", laChapters[0].topic)).toBe(false);
+    expect(isValidChapterTopic("calculus", "Tự nhập linh tinh")).toBe(false);
+
+    const id = "318b12a1-0c59-45a3-bd28-5304d98b92e9";
+    const validSelf = learningPlanSchema.safeParse({
+      id, mode: "self", revision: null,
+      content: { ...emptyPlanContent, subject: "calculus", topic: calcChapters[0].topic, goal: "Nắm chắc giới hạn" },
+    });
+    expect(validSelf.success).toBe(true);
+
+    const customTopicSelf = learningPlanSchema.safeParse({
+      id, mode: "self", revision: null,
+      content: { ...emptyPlanContent, subject: "calculus", topic: "Chủ đề tự nhập", goal: "Nắm chắc giới hạn" },
+    });
+    expect(customTopicSelf.success).toBe(false);
+
+    const wrongSubjectSelf = learningPlanSchema.safeParse({
+      id, mode: "self", revision: null,
+      content: { ...emptyPlanContent, subject: "physics", topic: calcChapters[0].topic, goal: "Học vật lý" },
+    });
+    expect(wrongSubjectSelf.success).toBe(false);
   });
 });

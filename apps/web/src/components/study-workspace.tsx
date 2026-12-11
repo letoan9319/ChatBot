@@ -36,6 +36,7 @@ import type { GuideTopic } from "@/core/study-guide";
 import type { UserPermissions } from "@/core/roles";
 import type { AvatarId } from "@/core/pixel-packs";
 import { LearningPlans } from "./learning-plans";
+import { selfStudyTutorPrompt } from "@/core/learning-plan";
 import { tutorPrompt } from "@/core/course";
 import type { CardSummary } from "@/core/study-cards";
 import { StudyGroups } from "./study-groups";
@@ -761,11 +762,12 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         {view === "groups" && <StudyGroups userId={userId} username={username} initialGroupId={groupToOpen} onSelectGroup={setGroupToOpen} />}
         {plansOpened && <div className="learning-plans-panel" hidden={view !== "plans"}>
           <LearningPlans documents={Array.from(new Map([...documents, ...knowledge].map(doc => [doc.id, doc])).values())}
-            onAsk={(ids, topic) => {
+            onAsk={(ids, topic, subject) => {
               openConversation(null);
-              setChatSubject("");
-              setSelected(ids.filter(id => [...documents, ...knowledge].some(doc => doc.id === id && doc.status === "ready")));
-              setQuestion(`Giúp tôi học chủ đề “${topic}” dựa trên tài liệu đã chọn.`);
+              const readyIds = ids.filter(id => [...documents, ...knowledge].some(doc => doc.id === id && doc.status === "ready"));
+              setSelected(readyIds);
+              setChatSubject(readyIds.length ? "" : subject);
+              setQuestion(selfStudyTutorPrompt(topic, subjects[subject], readyIds.length > 0));
             }}
             reviewRequest={reviewRequest}
             onCardsChanged={() => setDueReload(value => value + 1)}

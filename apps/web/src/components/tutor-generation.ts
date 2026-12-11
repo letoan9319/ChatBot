@@ -1,0 +1,61 @@
+import type { Message } from "@/core/types";
+import type { Subject } from "@/core/validation";
+
+export class GenerationCancelled extends Error {}
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch("/api/" + path, {
+    method,
+    headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || "Không thể hoàn thành yêu cầu. Hãy thử lại.");
+  return data as T;
+}
+
+/**
+ * Ask the tutor through a temporary conversation and wait for the finished answer.
+ * Reuses the normal chat pipeline, so retrieval, citations, worker availability and rate limits all apply.
+ * The temporary conversation is deleted afterwards and never appears in history.
+ */
+export async function generateWithTutor({ question, documentIds = [], subject, onPartial, onJob, isCancelled, timeoutMs = 10 * 60_000 }: {
+  question: string;
+  documentIds?: string[];
+  subject?: Subject;
+  onPartial?: (content: string) => void;
+  onJob?: (jobId: string) => void;
+  isCancelled?: () => boolean;
+  timeoutMs?: number;
+}): Promise<Message> {
+  const conversation = (await call<{ id: string }>("conversations", "POST", { key: crypto.randomUUID(), temporary: true })).id;
+  try {
+    const job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
+      question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
+    });
+    onJob?.(job.id);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      await wait(2500);
+      if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
+      const messages = await call<Message[]>(`conversations/${conversation}/messages`);
+      const answer = [...messages].reverse().find(item => item.role === "assistant");
+      if (answer) onPartial?.(answer.content);
+      if (answer?.status === "completed") return answer;
+      if (answer && ["failed", "stopped"].includes(answer.status)) {
+        const status = await call<{ error: string | null }>(`jobs/${job.id}`).catch(() => ({ error: null }));
+        throw new Error(status.error || "AI chưa tạo được nội dung. Hãy thử lại.");
+      }
+      if (Date.now() > deadline) throw new Error("AI phản hồi quá lâu. Hãy kiểm tra máy xử lý rồi thử lại.");
+    }
+  } finally {
+    void call(`conversations/${conversation}`, "DELETE").catch(() => undefined);
+  }
+}
+
+export async function stopGeneration(jobId: string | null) {
+  if (jobId) await call(`jobs/${jobId}/stop`, "POST").catch(() => undefined);
+}

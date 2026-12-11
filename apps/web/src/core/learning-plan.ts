@@ -1,5 +1,27 @@
 import { z } from "zod";
+import { course, type CourseChapter } from "./course";
 import { uuid } from "./validation";
+
+export type ChapterTopicOption = CourseChapter & { topic: string };
+
+export const chapterTopicLabel = (chapter: Pick<CourseChapter, "number" | "title">) =>
+  `Chương ${chapter.number}: ${chapter.title}`;
+
+export function subjectChapterTopics(subject: "calculus" | "linear-algebra" | "physics"): ChapterTopicOption[] {
+  return course[subject].map(chapter => ({
+    ...chapter,
+    topic: chapterTopicLabel(chapter),
+  }));
+}
+
+export function findChapterByTopic(subject: "calculus" | "linear-algebra" | "physics", topic: string): ChapterTopicOption | null {
+  const normalized = topic.trim();
+  return subjectChapterTopics(subject).find(item => item.topic === normalized) ?? null;
+}
+
+export function isValidChapterTopic(subject: "calculus" | "linear-algebra" | "physics", topic: string) {
+  return findChapterByTopic(subject, topic) !== null;
+}
 
 export const learningPlanSchema = z.object({
   id: uuid,
@@ -19,7 +41,10 @@ export const learningPlanSchema = z.object({
     review: z.union([z.literal(""), z.iso.date()]),
     assessment: z.string().max(400),
   }),
-});
+}).refine(
+  value => value.mode !== "self" || isValidChapterTopic(value.content.subject, value.content.topic),
+  { message: "Hãy chọn một chương đề xuất của môn học.", path: ["content", "topic"] },
+);
 
 export type PlanInput = z.infer<typeof learningPlanSchema>;
 export type LearningPlan = Omit<PlanInput, "revision"> & { revision: number };
@@ -161,10 +186,74 @@ export function contentFromTemplate(template: PlanTemplate | null, mode: PlanInp
   if (!template) return { ...emptyPlanContent };
   return {
     ...emptyPlanContent,
-    topic: template.topic,
+    topic: mode === "self" ? subjectChapterTopics("calculus")[0].topic : template.topic,
     goal: template.goal,
     baseline: mode === "guided" ? template.baseline : "",
     schedule: template.schedule,
     review: addDays(today, template.reviewInDays),
   };
+}
+
+export type SelfStudyTab = "overview" | "cards" | "practice" | "notes";
+
+export type SelfStudyStep = {
+  id: "documents" | "cards" | "notes" | "summary" | "assessment";
+  label: string;
+  done: boolean;
+  tab: SelfStudyTab;
+};
+
+export function selfStudySteps(content: Content, cardCount?: number): SelfStudyStep[] {
+  return [
+    { id: "documents", label: "Chọn tài liệu nguồn", done: content.documents.length > 0, tab: "overview" },
+    { id: "cards", label: "Tạo thẻ ghi nhớ", done: (cardCount ?? content.cards.length) > 0, tab: "cards" },
+    { id: "notes", label: "Viết ghi chú", done: content.notes.length > 0, tab: "notes" },
+    { id: "summary", label: "Tóm tắt nội dung", done: content.summary.trim() !== "", tab: "notes" },
+    { id: "assessment", label: "Tự đánh giá mục tiêu", done: content.assessment.trim() !== "", tab: "overview" },
+  ];
+}
+
+export function hasUnsavedDocuments(draftDocs: string[], savedDocs: string[]) {
+  if (draftDocs.length !== savedDocs.length) return true;
+  const savedSet = new Set(savedDocs);
+  return draftDocs.some(id => !savedSet.has(id));
+}
+
+export function sortSourcesForSubject<T extends { id: string; subject?: string }>(
+  sources: T[],
+  selectedIds: string[],
+  subject: Content["subject"],
+) {
+  const selected = new Set(selectedIds);
+  const rank = (item: T) => selected.has(item.id) ? 0 : item.subject === subject ? 1 : 2;
+  return sources.map((item, index) => ({ item, index, rank: rank(item) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.item);
+}
+
+export function parseNoteSource(raw: string, allowedIds: Set<string>): {
+  ok: true;
+  source: string | null;
+  chunk: string | null;
+} | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, source: null, chunk: null };
+  if (uuid.safeParse(trimmed).success) {
+    return allowedIds.has(trimmed) ? { ok: true, source: trimmed, chunk: null } : { ok: false };
+  }
+  const match = trimmed.match(/^(?:https?:\/\/[^/]+)?\/study\/documents\/([^?/#]+)(?:\?([^#]*))?$/);
+  const document = match?.[1] ?? null;
+  const chunk = new URLSearchParams(match?.[2]).get("chunk");
+  if (!document || !uuid.safeParse(document).success || !allowedIds.has(document)
+    || (chunk && !uuid.safeParse(chunk).success)) {
+    return { ok: false };
+  }
+  return { ok: true, source: document, chunk };
+}
+
+export function selfStudyTutorPrompt(topic: string, subjectName: string, hasDocuments: boolean) {
+  const cleanTopic = topic.trim() || subjectName;
+  return hasDocuments
+    ? `Giúp tôi học chủ đề "${cleanTopic}" dựa trên tài liệu đã chọn.`
+    : `Giúp tôi học chủ đề "${cleanTopic}" theo giáo trình môn ${subjectName}.`;
 }

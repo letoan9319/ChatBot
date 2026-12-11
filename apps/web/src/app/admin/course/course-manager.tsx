@@ -5,8 +5,9 @@ import { Markdown } from "@/components/markdown";
 import {
   course, draftPrompt, findLesson, parseDraft, usedSources, type LessonSource, type QuizItem,
 } from "@/core/course";
-import type { Message, Source } from "@/core/types";
+import type { Source } from "@/core/types";
 import { subjects, type Subject } from "@/core/validation";
+import { GenerationCancelled, generateWithTutor, stopGeneration } from "@/components/tutor-generation";
 import styles from "./course-manager.module.css";
 
 type ManagedLesson = {
@@ -18,7 +19,6 @@ type Draft = { body: string; quiz: QuizItem[]; sources: LessonSource[] };
 const emptyDraft: Draft = { body: "", quiz: [], sources: [] };
 const emptyQuestion = (): QuizItem => ({ question: "", options: ["", "", "", ""], correct: 0, explanation: "" });
 const subjectIds = Object.keys(subjects) as Subject[];
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const time = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" });
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -105,28 +105,13 @@ export function CourseManager() {
     cancelled.current = false;
     setMessage(null);
     setGenerating({ startedAt: Date.now(), partial: "", jobId: null });
-    let conversation: string | null = null;
     try {
-      conversation = (await call<{ id: string }>("conversations", "POST", { key: crypto.randomUUID(), temporary: true })).id;
-      const job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
-        question: draftPrompt(lessonId), documentIds: [], key: crypto.randomUUID(), subject,
+      const answer = await generateWithTutor({
+        question: draftPrompt(lessonId), subject,
+        onJob: jobId => setGenerating(current => current && { ...current, jobId }),
+        onPartial: partial => setGenerating(current => current && { ...current, partial }),
+        isCancelled: () => cancelled.current,
       });
-      setGenerating(current => current && { ...current, jobId: job.id });
-      const deadline = Date.now() + 10 * 60_000;
-      let answer: Message | undefined;
-      for (;;) {
-        await wait(2500);
-        if (cancelled.current) return;
-        const messages = await call<Message[]>(`conversations/${conversation}/messages`);
-        answer = [...messages].reverse().find(item => item.role === "assistant");
-        if (answer) setGenerating(current => current && { ...current, partial: answer!.content });
-        if (answer?.status === "completed") break;
-        if (answer && ["failed", "stopped"].includes(answer.status)) {
-          const status = await call<{ error: string | null }>(`jobs/${job.id}`).catch(() => ({ error: null }));
-          throw new Error(status.error || "AI chưa tạo được bản nháp. Hãy thử lại.");
-        }
-        if (Date.now() > deadline) throw new Error("AI phản hồi quá lâu. Hãy kiểm tra máy xử lý rồi thử lại.");
-      }
       const parsed = parseDraft(answer.content);
       if (!parsed.body) throw new Error("Bản nháp AI không có nội dung bài giảng. Hãy thử lại.");
       const sources = usedSources(parsed.body, answer.message_sources.map(source => ({
@@ -142,19 +127,18 @@ export function CourseManager() {
         });
       }
     } catch (reason) {
-      if (!cancelled.current) setMessage({ error: true, text: (reason as Error).message });
+      if (!cancelled.current && !(reason instanceof GenerationCancelled)) setMessage({ error: true, text: (reason as Error).message });
     } finally {
-      if (conversation) void call(`conversations/${conversation}`, "DELETE").catch(() => undefined);
       if (!cancelled.current) setGenerating(null);
     }
   }
 
   async function stop() {
-    const jobId = generating?.jobId;
+    const jobId = generating?.jobId ?? null;
     cancelled.current = true;
     setGenerating(null);
     setMessage({ error: false, text: "Đã dừng tạo bản nháp." });
-    if (jobId) await call(`jobs/${jobId}/stop`, "POST").catch(() => undefined);
+    await stopGeneration(jobId);
   }
 
   async function save(publish: boolean) {

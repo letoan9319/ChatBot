@@ -546,6 +546,19 @@ describe("API authorization and asynchronous boundaries", () => {
     mocks.rpc.mockResolvedValue({ data: null, error: { code: "PGRST202", message: "missing" } });
     expect((await GET(request("course?subject=calculus"))).status).toBe(503);
   });
+  it("records practice attempts through the scoring RPC and accepts larger answered tests", async () => {
+    const item = { question: "Đạo hàm của $x^2$? ".repeat(30).trim(), options: ["$x$", "$2x$", "$x^2$", "$2$"], correct: 1, explanation: "Quy tắc lũy thừa. ".repeat(30), answer: 1 };
+    const attempt = { id, plan: id, scope: "Đạo hàm", items: Array.from({ length: 15 }, () => item) };
+    expect(new TextEncoder().encode(JSON.stringify(attempt)).byteLength).toBeGreaterThan(16_000);
+    mocks.rpc.mockResolvedValue({ data: { id, total: 15, correct: 15 }, error: null });
+    expect((await POST(request("practice", attempt))).status).toBe(201);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_record_practice", { p_id: id, p_plan: id, p_scope: "Đạo hàm", p_items: attempt.items });
+    mocks.rpc.mockClear();
+    expect((await POST(request("practice", { ...attempt, correct: 15 }))).status).toBe(400);
+    expect((await POST(request("practice", { ...attempt, items: [{ ...item, answer: 9 }] }))).status).toBe(400);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect((await GET(request("practice?plan=invalid"))).status).toBe(400);
+  });
   it("manages study cards only through owner-scoped queries and the review RPC", async () => {
     const filters: [string, unknown][] = [];
     const query = {

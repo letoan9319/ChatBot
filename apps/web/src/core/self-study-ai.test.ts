@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { messageSchema } from "./validation";
+import {
+  cardPrompt, cardsFromMistakes, cleanGenerated, parseCards, parseQuiz, practiceSchema, practiceScore, quizPrompt,
+} from "./self-study-ai";
+
+// Mirrors the worker's EXERCISE_REQUEST and CONCEPT_QUESTION patterns (rag.py) with Unicode word boundaries.
+const word = "[\\p{L}\\p{N}_]";
+const exerciseRequest = new RegExp(
+  `(?<!${word})(?:tính (?:giá trị|đạo hàm|tích phân|giới hạn|nghiệm)|(?:giải|làm) (?:bài|đề|phương trình|hệ phương trình)`
+  + `|chứng minh rằng|tìm nghiệm|chọn đáp án|bằng bao nhiêu|solve|calculate)(?!${word})|^\\s*(?:hãy )?tính [^\\p{L}\\p{N}_\\s]*\\d`,
+  "iu",
+);
+const conceptQuestion = new RegExp(`(?<!${word})(?:khái niệm|định nghĩa|nguyên lý|công thức nào)(?!${word})`, "iu");
+
+describe("self-study generation prompts", () => {
+  it("stay within the chat limits and read as concept requests to the worker", () => {
+    const scope = "Chuỗi Taylor và ".repeat(30);
+    for (const prompt of [cardPrompt(scope, "calculus", 10, true), quizPrompt(scope, "physics", 10, false)]) {
+      expect(messageSchema.safeParse({ question: prompt, documentIds: [], key: crypto.randomUUID() }).success).toBe(true);
+      expect(prompt).not.toMatch(exerciseRequest);
+      expect(prompt).toMatch(conceptQuestion);
+    }
+    expect(cardPrompt("Ma trận", "linear-algebra", 5, true)).toContain("tài liệu đã chọn");
+    expect(quizPrompt("Ma trận", "linear-algebra", 5, false)).toContain("giáo trình của môn");
+  });
+});
+
+describe("parsing generated content", () => {
+  it("cleans citations and the worker's trailing notes", () => {
+    expect(cleanGenerated("Đạo hàm [S1] là giới hạn [S12].\n\n*Kiến thức tổng quát · Không có trích dẫn tài liệu.*"))
+      .toBe("Đạo hàm là giới hạn.");
+    expect(cleanGenerated("Dòng *nghiêng* giữa câu\nkết thúc")).toBe("Dòng *nghiêng* giữa câu\nkết thúc");
+  });
+
+  it("reads flashcards with multi-line answers and skips incomplete ones", () => {
+    const answer = [
+      "Đây là các thẻ:",
+      "**Thẻ 1:** ",
+      "Hỏi: Đạo hàm của $\\sin x$?",
+      "Đáp: $\\cos x$ [S1]",
+      "Thẻ 2:",
+      "**Hỏi:** Định lý Rolle phát biểu gì?",
+      "**Đáp:** Nếu $f$ liên tục trên $[a,b]$,",
+      "khả vi trên $(a,b)$ và $f(a) = f(b)$",
+      "thì tồn tại $c$ với $f'(c) = 0$.",
+      "Thẻ 3:",
+      "Hỏi: Thiếu đáp án",
+      "",
+      "*Kiến thức tổng quát · Không có trích dẫn tài liệu.*",
+    ].join("\n");
+    expect(parseCards(answer)).toEqual([
+      { front: "Đạo hàm của $\\sin x$?", back: "$\\cos x$" },
+      { front: "Định lý Rolle phát biểu gì?", back: "Nếu $f$ liên tục trên $[a,b]$,\nkhả vi trên $(a,b)$ và $f(a) = f(b)$\nthì tồn tại $c$ với $f'(c) = 0$." },
+    ]);
+    expect(parseCards("Không có thẻ nào")).toEqual([]);
+  });
+
+  it("reads quiz questions without needing a heading", () => {
+    const quiz = parseQuiz("Câu 1: $2 + 2$?\nA. 3\nB. 4\nĐáp án: B\nGiải thích: Cộng [S2].\nCâu 2: Hỏng\nA. x");
+    expect(quiz).toEqual([{ question: "$2 + 2$?", options: ["3", "4"], correct: 1, explanation: "Cộng." }]);
+  });
+});
+
+describe("practice results", () => {
+  const items = [
+    { question: "Q1", options: ["a", "b"], correct: 1, explanation: "Vì b.", answer: 1 },
+    { question: "Q2", options: ["c", "d"], correct: 0, answer: 1 },
+    { question: "Q3", options: ["e", "f"], correct: 0, answer: null },
+  ];
+
+  it("scores answers and turns mistakes into cards", () => {
+    expect(practiceScore(items)).toEqual({ correct: 1, total: 3 });
+    expect(cardsFromMistakes(items)).toEqual([{ front: "Q2", back: "c" }, { front: "Q3", back: "e" }]);
+    expect(cardsFromMistakes([{ ...items[0], answer: 0 }])).toEqual([{ front: "Q1", back: "b\n\nVì b." }]);
+  });
+
+  it("validates attempts before they reach the database", () => {
+    const value = { id: crypto.randomUUID(), plan: crypto.randomUUID(), scope: "Đạo hàm", items };
+    expect(practiceSchema.safeParse(value).success).toBe(true);
+    expect(practiceSchema.safeParse({ ...value, items: [{ ...items[0], answer: 7 }] }).success).toBe(false);
+    expect(practiceSchema.safeParse({ ...value, items: [{ ...items[0], correct: 3 }] }).success).toBe(false);
+    expect(practiceSchema.safeParse({ ...value, score: 100 }).success).toBe(false);
+  });
+});
