@@ -1,6 +1,8 @@
-import json
-import time
+from contextlib import suppress
 import hashlib
+import json
+import logging
+import time
 
 import httpx
 from qdrant_client import QdrantClient, models
@@ -9,10 +11,13 @@ from tokenizers import Tokenizer
 from .config import RESEARCH_CONTEXT_TOKENS, RESEARCH_OUTPUT_TOKENS, Settings, is_qwen35_model
 from .openrouter import OutputLimit
 
-DEFAULT_CONTEXT_TOKENS = 12288
+LOG = logging.getLogger("study_worker")
+DEFAULT_CONTEXT_TOKENS = 8192
 DEFAULT_OUTPUT_TOKENS = 3584
-THINKING_CONTEXT_TOKENS = 12288
+THINKING_CONTEXT_TOKENS = 8192
 THINKING_OUTPUT_TOKENS = 4096
+FALLBACK_CONTEXT_TOKENS = 6144
+LOCAL_FALLBACK_CHAT_MODELS = ("qwen3.5:4b-q4_K_M", "qwen3.5:4b")
 
 
 class LocalModels:
@@ -28,6 +33,8 @@ class LocalModels:
         self.settings = settings
         self.http = httpx.Client(base_url=settings.ollama_url, timeout=httpx.Timeout(180, connect=10))
         self._unloaded_models: set[str] = set()
+        self._installed_models: set[str] | None = None
+        self._active_fallback_model: str = ""
         self.tokenizer = (
             Tokenizer.from_file(settings.tokenizer_path)
             if settings.tokenizer_path
@@ -40,6 +47,29 @@ class LocalModels:
             unloaded = set()
             self._unloaded_models = unloaded
         return unloaded
+
+    def _unload_quietly(self, model: str) -> None:
+        self._unloaded_set().discard(model)
+        with suppress(httpx.HTTPError):
+            self.unload(model)
+
+    def _local_fallback_chat_model(self) -> str | None:
+        primary = getattr(self.settings, "chat_model", "")
+        if not is_qwen35_model(primary) or primary in LOCAL_FALLBACK_CHAT_MODELS:
+            return None
+        installed = getattr(self, "_installed_models", None)
+        if installed is None:
+            with suppress(httpx.HTTPError, ValueError, KeyError, TypeError):
+                resp = self.http.get("/api/tags")
+                if resp.is_success:
+                    installed = {item["name"] for item in resp.json().get("models", []) if isinstance(item, dict) and item.get("name")}
+                    self._installed_models = installed
+        if not installed:
+            return None
+        for candidate in LOCAL_FALLBACK_CHAT_MODELS:
+            if candidate != primary and (candidate in installed or f"{candidate}:latest" in installed):
+                return candidate
+        return None
 
     def count(self, text):
         return len(self.tokenizer.encode(text, add_special_tokens=False).ids)
@@ -68,6 +98,7 @@ class LocalModels:
         installed = self.http.get("/api/tags")
         installed.raise_for_status()
         tags = {item["name"] for item in installed.json()["models"]}
+        self._installed_models = set(tags)
         required = (self.settings.chat_model, self.settings.embed_model) if require_chat else (self.settings.embed_model,)
         if any(
             model not in tags and f"{model}:latest" not in tags
@@ -80,6 +111,9 @@ class LocalModels:
 
     def embed(self, texts: list[str], *, query=False):
         self.unload(self.settings.chat_model)
+        fallback_model = getattr(self, "_active_fallback_model", "")
+        if fallback_model and fallback_model != self.settings.chat_model:
+            self.unload(fallback_model)
         if self.settings.thinking_model and self.settings.thinking_model != self.settings.chat_model:
             self.unload(self.settings.thinking_model)
         self._unloaded_set().discard(self.settings.embed_model)
@@ -106,6 +140,7 @@ class LocalModels:
         self.unload(self.settings.embed_model)
         use_thinking = on_thinking is not None or on_thinking_token is not None
         thinking_model = self.settings.thinking_model if use_thinking else ""
+        fallback_ctx = None
         if thinking_model:
             if thinking_model != self.settings.chat_model:
                 self.unload(self.settings.chat_model)
@@ -123,20 +158,80 @@ class LocalModels:
                 if emitted_answer:
                     raise
             except httpx.HTTPStatusError as error:
-                if emitted_answer or error.response.status_code not in (400, 404):
+                status = error.response.status_code
+                if emitted_answer or (status not in (400, 404) and status < 500):
                     raise
+                if status >= 500:
+                    fallback_ctx = FALLBACK_CONTEXT_TOKENS
+                    self._unload_quietly(thinking_model)
             if on_reset is not None:
                 on_reset()
-            if thinking_model != self.settings.chat_model:
-                self.unload(thinking_model)
-        self._unloaded_set().discard(self.settings.chat_model)
-        yield from self._stream_chat(messages, self.settings.chat_model, research, None, None, question_images)
+            if thinking_model != self.settings.chat_model and thinking_model not in self._unloaded_set():
+                with suppress(httpx.HTTPError):
+                    self.unload(thinking_model)
 
-    def _stream_chat(self, messages, model, research, on_thinking, on_thinking_token, question_images):
+        active_model = self.settings.chat_model
+        active_ctx = fallback_ctx
+        tried_fallback_model = False
+        while True:
+            emitted_standard = False
+            self._unloaded_set().discard(active_model)
+            try:
+                for content in self._stream_chat(
+                    messages,
+                    active_model,
+                    research,
+                    None,
+                    None,
+                    question_images,
+                    num_ctx_override=active_ctx,
+                ):
+                    emitted_standard = emitted_standard or bool(content)
+                    yield content
+                return
+            except httpx.HTTPStatusError as error:
+                if emitted_standard or error.response.status_code < 500:
+                    raise
+                if active_ctx != FALLBACK_CONTEXT_TOKENS and not tried_fallback_model:
+                    if on_reset is not None:
+                        on_reset()
+                    self._unload_quietly(active_model)
+                    active_ctx = FALLBACK_CONTEXT_TOKENS
+                    continue
+                alt = None if tried_fallback_model else self._local_fallback_chat_model()
+                if not alt:
+                    raise
+                tried_fallback_model = True
+                LOG.warning("local_chat_model_oom_fallback primary=%s fallback=%s", self.settings.chat_model, alt)
+                if on_reset is not None:
+                    on_reset()
+                self._unload_quietly(active_model)
+                self._active_fallback_model = alt
+                active_model = alt
+                active_ctx = DEFAULT_CONTEXT_TOKENS
+
+    def _stream_chat(
+        self,
+        messages,
+        model,
+        research,
+        on_thinking,
+        on_thinking_token,
+        question_images,
+        *,
+        num_ctx_override=None,
+    ):
         use_thinking = on_thinking is not None or on_thinking_token is not None
         if question_images and is_qwen35_model(model):
             messages = [*messages[:-1], {**messages[-1], "images": list(question_images)}]
-        if research:
+        if num_ctx_override is not None:
+            num_ctx = num_ctx_override
+            num_predict = (
+                THINKING_OUTPUT_TOKENS
+                if use_thinking
+                else (RESEARCH_OUTPUT_TOKENS if research else DEFAULT_OUTPUT_TOKENS)
+            )
+        elif research:
             num_ctx = RESEARCH_CONTEXT_TOKENS
             num_predict = RESEARCH_OUTPUT_TOKENS
         elif use_thinking:

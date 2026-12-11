@@ -4,7 +4,19 @@ import pytest
 from qdrant_client import QdrantClient
 
 from study_worker.models import VectorStore
-from study_worker.rag import NO_EVIDENCE, build_prompt, first_image_hint, follow_up_history, follow_up_query, validate_citations
+from study_worker.rag import (
+    NO_EVIDENCE,
+    build_prompt,
+    first_image_hint,
+    follow_up_history,
+    follow_up_query,
+    is_structured_study_request,
+    should_reason,
+    should_stream_thinking,
+    structured_study_topic,
+    validate_citations,
+    wants_visual,
+)
 
 
 def test_citations_require_actual_retrieved_labels():
@@ -826,5 +838,173 @@ def test_stream_progress_flusher_coalesces_tokens_without_stalling_producer_and_
             time.sleep(0.02)
             flusher2.raise_if_failed()
         flusher2.drain()
+
+
+def test_structured_study_requests_skip_visuals_reasoning_and_citation_rules():
+    card_prompt = (
+        'Soạn 10 thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về '
+        '"Chương 4: Tích phân bội", môn Giải tích, dựa trên giáo trình của môn.\n'
+        'Mỗi thẻ chỉ hỏi một ý, mặt trước ngắn gọn, mặt sau chính xác và đầy đủ. Công thức viết bằng $...$.\n'
+        'Chỉ viết các thẻ theo đúng mẫu, không thêm lời dẫn:\n'
+        'Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>'
+    )
+    quiz_prompt = (
+        'Soạn 5 câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về '
+        '"Định thức và ma trận nghịch đảo", môn Đại số tuyến tính, dựa trên tài liệu đã chọn.\n'
+        'Mỗi câu có 4 phương án, đúng một phương án đúng, các phương án sai phải hợp lý. Công thức viết bằng $...$.\n'
+        'Chỉ viết các câu theo đúng mẫu, không thêm lời dẫn:\n'
+        'Câu 1: <nội dung>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <chữ cái>\nGiải thích: <một câu>'
+    )
+    lesson_draft_prompt = (
+        'Soạn bài giảng giải thích khái niệm cho sinh viên đại học, môn Giải tích, '
+        'chương 1 "Hàm số và giới hạn", bài "Hàm số và đồ thị".\n'
+        'Cuối bài viết đúng tiêu đề "## Câu hỏi kiểm tra" rồi 4 câu trắc nghiệm theo mẫu:\n'
+        'Câu 1: <nội dung>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <chữ cái>\nGiải thích: <một câu>'
+    )
+
+    for prompt_text, expected_topic in (
+        (card_prompt, "Chương 4: Tích phân bội Giải tích"),
+        (quiz_prompt, "Định thức và ma trận nghịch đảo Đại số tuyến tính"),
+    ):
+        assert is_structured_study_request(prompt_text) is True
+        assert structured_study_topic(prompt_text) == expected_topic
+        assert wants_visual(prompt_text) is False
+        assert should_stream_thinking(prompt_text) is False
+        assert should_reason(prompt_text, "library") is False
+
+        sources = [{"id": "chunk-1", "document_name": "GT1.pdf", "content": "Định nghĩa tích phân bội."}]
+        messages, selected = build_prompt(prompt_text, [], sources, lambda t: len(t.split()), mode="library")
+        assert len(selected) == 1
+        assert "learnstep-visual" not in messages[0]["content"]
+        assert "Không tiết lộ giá trị cuối" not in messages[0]["content"]
+        assert "Nhãn nguồn hợp lệ duy nhất" not in messages[0]["content"]
+        assert "không cần gắn nhãn [Sn]" in messages[0]["content"]
+        assert "GT1.pdf" in messages[0]["content"]
+        assert messages[-1]["content"] == prompt_text
+
+    assert is_structured_study_request(lesson_draft_prompt) is False
+    assert is_structured_study_request("Khái niệm đạo hàm là gì?") is False
+    assert structured_study_topic("Khái niệm đạo hàm là gì?") == ""
+
+
+def test_pipeline_chat_uses_fast_path_for_structured_study_requests(monkeypatch):
+    import threading
+    from study_worker import main as worker_main
+
+    executed = []
+    embed_queries = []
+    generate_calls = []
+
+    class FakeConn:
+        def transaction(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+            if "from public.document_chunks c" in sql:
+                return SimpleNamespace(fetchone=lambda: {
+                    "id": "chunk-1",
+                    "document_id": "doc-1",
+                    "user_id": "pub-1",
+                    "index_version": 1,
+                    "ordinal": 1,
+                    "document_name": "Giai_tich_1.pdf",
+                    "subject": "calculus",
+                    "page": 5,
+                    "section": "Chương 1",
+                    "paragraph": 1,
+                    "content": "Hàm số f xác định trên tập D gán mỗi x thuộc D một giá trị duy nhất y.",
+                })
+            if "select d.id,d.index_version from public.documents d" in sql:
+                return SimpleNamespace(fetchall=lambda: [
+                    {"id": "doc-1", "index_version": 1},
+                ])
+            if "select d.id,d.user_id,d.index_version from public.knowledge_documents" in sql:
+                return SimpleNamespace(fetchall=lambda: [
+                    {"id": "doc-1", "user_id": "pub-1", "index_version": 1},
+                ])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    pipeline = worker_main.Pipeline.__new__(worker_main.Pipeline)
+    pipeline.conn = FakeConn()
+    pipeline.heartbeat = SimpleNamespace(lost=threading.Event())
+    pipeline.settings = SimpleNamespace(
+        embedding_profile="ollama:bge-m3",
+        ai_provider="ollama",
+        searxng_url="http://127.0.0.1:8888",
+        min_score=0.35,
+    )
+    pipeline.vectors = SimpleNamespace(
+        collection="study_bge_m3_v1",
+        search=lambda *_args: [SimpleNamespace(score=0.81, payload={"chunk_id": "chunk-1", "document_id": "doc-1", "user_id": "pub-1"})],
+    )
+
+    def fake_embed(texts, query=False):
+        embed_queries.append(list(texts))
+        return [[0.1] * 4 for _ in texts]
+
+    def fake_generate(prompt, on_reset=None, **options):
+        generate_calls.append((prompt, options))
+        yield "Thẻ 1:\nHỏi: Miền xác định là gì?\nĐáp: Tập các giá trị của biến số mà hàm có nghĩa."
+
+    pipeline.models = SimpleNamespace(
+        count=lambda text: len(text.split()),
+        embed=fake_embed,
+        rerank=lambda _q, items: items,
+        generate=fake_generate,
+        last_generation_provider="ollama",
+        supports_thinking_progress=True,
+        supports_thinking_stream=True,
+        supports_question_vision=False,
+    )
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("Should not run web search, citation review, or figure lookup on structured study fast-path")
+
+    monkeypatch.setattr(worker_main, "guard", lambda *_args: None)
+    monkeypatch.setattr(worker_main, "finish", lambda *_args: None)
+    monkeypatch.setattr(worker_main, "lexical_search_chunks", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(worker_main, "search_web", fail_if_called)
+    monkeypatch.setattr(worker_main, "search_illustrations", fail_if_called)
+    monkeypatch.setattr(worker_main, "review_missing_citations", fail_if_called)
+    monkeypatch.setattr(worker_main, "select_document_figures", fail_if_called)
+
+    card_question = (
+        'Soạn 5 thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về '
+        '"Chương 1: Hàm số và giới hạn", môn Giải tích, dựa trên giáo trình của môn.\n'
+        'Mỗi thẻ chỉ hỏi một ý, mặt trước ngắn gọn, mặt sau chính xác và đầy đủ. Công thức viết bằng $...$.\n'
+        'Chỉ viết các thẻ theo đúng mẫu, không thêm lời dẫn:\n'
+        'Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>'
+    )
+
+    pipeline.chat({
+        "id": "job-flashcard",
+        "queue_id": 99,
+        "user_id": "user-1",
+        "message_id": "msg-flashcard",
+        "lease_token": "lease-1",
+        "payload": {
+            "conversation_id": "conv-temp",
+            "user_message_id": "u-msg-1",
+            "question": card_question,
+            "document_ids": [],
+            "versions": None,
+            "owners": None,
+            "mode": "library",
+            "subject": "calculus",
+        },
+    })
+
+    assert embed_queries == [["Chương 1: Hàm số và giới hạn Giải tích"]]
+    assert len(generate_calls) == 1
+    _prompt, options = generate_calls[0]
+    assert "on_thinking" not in options
+    assert "on_thinking_token" not in options
+    completed_updates = [
+        params for sql, params in executed if "update public.messages set content=%s,status='completed'" in sql
+    ]
+    assert len(completed_updates) == 1
+    assert "Thẻ 1:" in completed_updates[0][0]
 
 

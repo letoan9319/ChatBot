@@ -211,7 +211,52 @@ def concept_request(question, history=()):
     )
 
 
+_STRUCTURED_FLASHCARD_RE = re.compile(r"^\s*Soạn\s+\d+\s+thẻ\s+ghi\s+nhớ\b", re.IGNORECASE)
+_STRUCTURED_QUIZ_RE = re.compile(r"^\s*Soạn\s+\d+\s+câu\s+trắc\s+nghiệm\b", re.IGNORECASE)
+_STRUCTURED_SCOPE_RE = re.compile(
+    r'\bvề\s+"([^\n]+?)"\s*,\s*môn\s+(Giải tích|Đại số tuyến tính|Vật lý đại cương)\b',
+    re.IGNORECASE,
+)
+
+
+def is_structured_study_request(question):
+    """Return True for fixed-template self-study flashcard or practice quiz prompts."""
+    text = (question or "").strip()
+    if _STRUCTURED_FLASHCARD_RE.match(text):
+        return (
+            re.search(r"(?m)^\s*Thẻ\s+1\s*:", text) is not None
+            and re.search(r"(?m)^\s*Hỏi\s*:", text) is not None
+            and re.search(r"(?m)^\s*Đáp\s*:", text) is not None
+        )
+    if _STRUCTURED_QUIZ_RE.match(text):
+        return (
+            re.search(r"(?m)^\s*Câu\s+1\s*:", text) is not None
+            and re.search(r"(?m)^\s*Đáp án\s*:", text) is not None
+        )
+    return False
+
+
+def structured_study_topic(question):
+    """Extract the clean study scope and subject name from a self-study generation prompt."""
+    if not is_structured_study_request(question):
+        return ""
+    match = _STRUCTURED_SCOPE_RE.search(question or "")
+    if not match:
+        return ""
+    scope = match.group(1).strip()
+    raw_subject = match.group(2).strip().casefold()
+    canonical_subject = next(
+        (label for label in SUBJECTS.values() if label.casefold() == raw_subject),
+        "",
+    )
+    if canonical_subject and canonical_subject.casefold() not in scope.casefold():
+        return f"{scope} {canonical_subject}"
+    return scope
+
+
 def wants_visual(question):
+    if is_structured_study_request(question):
+        return False
     return bool(VISUAL_REQUEST.search(question) or ILLUSTRATION_REQUEST.search(question) or concept_request(question))
 
 
@@ -231,12 +276,16 @@ def should_stream_thinking(question, *, has_image=False):
     stripped = (question or "").strip()
     if not stripped or _TRIVIAL_GREETING_RE.fullmatch(stripped):
         return False
+    if is_structured_study_request(stripped):
+        return False
     if has_image and image_transcription(stripped):
         return False
     return True
 
 
 def should_reason(question, mode, *, has_image=False, has_sources=True):
+    if is_structured_study_request(question):
+        return False
     if mode == "research":
         return True
     if has_image:
@@ -622,7 +671,8 @@ def build_prompt(
     conversation_history=None,
     new_question_image=False,
 ):
-    concept = concept_request(question, history)
+    structured_study = is_structured_study_request(question)
+    concept = True if structured_study else concept_request(question, history)
     system = SYSTEM + CONCEPT_GUIDANCE
     if not concept:
         system += EXERCISE_GUIDANCE
@@ -653,7 +703,8 @@ def build_prompt(
                 "và kết hợp thêm thông tin, ví dụ hoặc góc nhìn bổ trợ từ nguồn web (web_supplement), "
                 "gắn nhãn trích dẫn [Sn] cho cả hai nhóm nguồn khi sử dụng.\n"
             )
-    system_for_budget = system + (citation_rule_placeholder if (mode in ("search", "research") or has_text_sources) else "")
+    use_citation_budget = (not structured_study) and (mode in ("search", "research") or has_text_sources)
+    system_for_budget = system + (citation_rule_placeholder if use_citation_budget else "")
     if mode == "research":
         extra_research = (
             "Viết bài tổng hợp chi tiết bằng tiếng Việt, chia mục theo câu hỏi. "
@@ -745,6 +796,8 @@ def build_prompt(
             )
             + f"\n\nYêu cầu tiếp nối của người học:\n{question}"
         )
+    elif structured_study:
+        tutoring_question = question
     elif concept:
         follow_up_concept_note = (
             stopped_guidance
@@ -954,7 +1007,12 @@ def build_prompt(
             break
     sources, user = render_context(chosen)
     text_labels = [f"[{item['label']}]" for item in chosen if not item.get("question_image")]
-    if text_labels:
+    if structured_study:
+        system += (
+            "Sử dụng định nghĩa, công thức và kiến thức trong nguồn tham khảo để soạn đúng mẫu người dùng yêu cầu; "
+            "không cần gắn nhãn [Sn] và không thêm lời dẫn.\n"
+        )
+    elif text_labels:
         label_str = ", ".join(text_labels)
         system += (
             f"Nhãn nguồn hợp lệ duy nhất trong lượt này là: {label_str}. "

@@ -36,7 +36,9 @@ export function PlanPractice({ planId, saved, subject, documentIds, defaultScope
 }) {
   const [scope, setScope] = useState(defaultScope);
   const [count, setCount] = useState(5);
-  const [running, setRunning] = useState<{ startedAt: number; jobId: string | null } | null>(null);
+  const [running, setRunning] = useState<{
+    startedAt: number; jobId: string | null; drafted: number; retrying: boolean;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [quiz, setQuiz] = useState<{ scope: string; items: QuizItem[] } | null>(null);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
@@ -64,17 +66,21 @@ export function PlanPractice({ planId, saved, subject, documentIds, defaultScope
 
   async function generate() {
     if (running || !scope.trim()) return;
+    const startedAt = Date.now();
     cancelled.current = false;
     setMessage(null);
     setResult(null);
     setQuiz(null);
-    setRunning({ startedAt: Date.now(), jobId: null });
+    setNow(startedAt);
+    setRunning({ startedAt, jobId: null, drafted: 0, retrying: false });
     try {
       const answer = await generateWithTutor({
         question: quizPrompt(scope, subject, count, documentIds.length > 0),
         // The chat rejects documents from another subject, so the subject only scopes the shared library.
         documentIds, subject: documentIds.length ? undefined : subject,
         onJob: jobId => setRunning(current => current && { ...current, jobId }),
+        onPartial: content => setRunning(current => current && { ...current, drafted: parseQuiz(content, count).length }),
+        onStatus: status => setRunning(current => current && { ...current, retrying: status === "interrupted" }),
         isCancelled: () => cancelled.current,
       });
       const items = parseQuiz(answer.content, count);
@@ -145,6 +151,7 @@ export function PlanPractice({ planId, saved, subject, documentIds, defaultScope
 
   const score = result ? practiceScore(result.items) : null;
   const mistakes = result ? cardsFromMistakes(result.items).length : 0;
+  const elapsed = running ? Math.max(0, Math.round((now - running.startedAt) / 1000)) : 0;
 
   return <section className={styles.section} aria-labelledby="practice-heading">
     <div className={styles.heading}>
@@ -167,7 +174,13 @@ export function PlanPractice({ planId, saved, subject, documentIds, defaultScope
       <div className={styles.actions}>
         {!running && <button type="button" className={styles.primary} disabled={!scope.trim()} onClick={generate}>Tạo đề bằng AI</button>}
         {running && <>
-          <span role="status">AI đang soạn đề… {Math.max(0, Math.round((now - running.startedAt) / 1000))} giây</span>
+          <span role="status">
+            {running.retrying
+              ? `AI gặp gián đoạn, đang thử lại… ${elapsed} giây`
+              : running.drafted > 0
+                ? `AI đang soạn đề… (${running.drafted}/${count} câu · ${elapsed} giây)`
+                : `AI đang soạn đề… ${elapsed} giây`}
+          </span>
           <button type="button" onClick={stop}>Dừng</button>
         </>}
       </div>

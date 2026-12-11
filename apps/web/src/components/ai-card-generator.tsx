@@ -20,7 +20,9 @@ export function AiCardGenerator({ planId, subject, documentIds, defaultScope, re
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState(defaultScope);
   const [count, setCount] = useState(10);
-  const [running, setRunning] = useState<{ startedAt: number; jobId: string | null } | null>(null);
+  const [running, setRunning] = useState<{
+    startedAt: number; jobId: string | null; drafted: number; retrying: boolean;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -36,16 +38,20 @@ export function AiCardGenerator({ planId, subject, documentIds, defaultScope, re
 
   async function generate() {
     if (running || !scope.trim()) return;
+    const startedAt = Date.now();
     cancelled.current = false;
     setMessage(null);
     setCandidates([]);
-    setRunning({ startedAt: Date.now(), jobId: null });
+    setNow(startedAt);
+    setRunning({ startedAt, jobId: null, drafted: 0, retrying: false });
     try {
       const answer = await generateWithTutor({
         question: cardPrompt(scope, subject, count, documentIds.length > 0),
         // The chat rejects documents from another subject, so the subject only scopes the shared library.
         documentIds, subject: documentIds.length ? undefined : subject,
         onJob: jobId => setRunning(current => current && { ...current, jobId }),
+        onPartial: content => setRunning(current => current && { ...current, drafted: parseCards(content, count).length }),
+        onStatus: status => setRunning(current => current && { ...current, retrying: status === "interrupted" }),
         isCancelled: () => cancelled.current,
       });
       const cards = parseCards(answer.content, count);
@@ -96,6 +102,7 @@ export function AiCardGenerator({ planId, subject, documentIds, defaultScope, re
   const edit = (key: string, change: Partial<Candidate>) =>
     setCandidates(current => current.map(item => item.key === key ? { ...item, ...change } : item));
   const selected = candidates.filter(item => item.selected).length;
+  const elapsed = running ? Math.max(0, Math.round((now - running.startedAt) / 1000)) : 0;
 
   if (!open) {
     return <button type="button" className={styles.launch} onClick={() => setOpen(true)}>Tạo thẻ bằng AI</button>;
@@ -126,7 +133,13 @@ export function AiCardGenerator({ planId, subject, documentIds, defaultScope, re
         {candidates.length ? "Tạo lại" : "Tạo thẻ"}
       </button>}
       {running && <>
-        <span role="status">AI đang soạn thẻ… {Math.max(0, Math.round((now - running.startedAt) / 1000))} giây</span>
+        <span role="status">
+          {running.retrying
+            ? `AI gặp gián đoạn, đang thử lại… ${elapsed} giây`
+            : running.drafted > 0
+              ? `AI đang soạn thẻ… (${running.drafted}/${count} thẻ · ${elapsed} giây)`
+              : `AI đang soạn thẻ… ${elapsed} giây`}
+        </span>
         <button type="button" onClick={stop}>Dừng</button>
       </>}
     </div>

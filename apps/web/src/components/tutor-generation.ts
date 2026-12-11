@@ -3,7 +3,19 @@ import type { Subject } from "@/core/validation";
 
 export class GenerationCancelled extends Error {}
 
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+const MAX_TRANSIENT_POLL_ERRORS = 3;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+function isTransientPollError(error: unknown) {
+  if (!(error instanceof HttpError)) return true;
+  return error.status >= 500 || error.status === 429;
+}
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch("/api/" + path, {
@@ -13,7 +25,7 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
     signal: AbortSignal.timeout(20000),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Không thể hoàn thành yêu cầu. Hãy thử lại.");
+  if (!response.ok) throw new HttpError(response.status, data.error || "Không thể hoàn thành yêu cầu. Hãy thử lại.");
   return data as T;
 }
 
@@ -22,11 +34,12 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
  * Reuses the normal chat pipeline, so retrieval, citations, worker availability and rate limits all apply.
  * The temporary conversation is deleted afterwards and never appears in history.
  */
-export async function generateWithTutor({ question, documentIds = [], subject, onPartial, onJob, isCancelled, timeoutMs = 10 * 60_000 }: {
+export async function generateWithTutor({ question, documentIds = [], subject, onPartial, onStatus, onJob, isCancelled, timeoutMs = 10 * 60_000 }: {
   question: string;
   documentIds?: string[];
   subject?: Subject;
   onPartial?: (content: string) => void;
+  onStatus?: (status: Message["status"]) => void;
   onJob?: (jobId: string) => void;
   isCancelled?: () => boolean;
   timeoutMs?: number;
@@ -38,12 +51,25 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
     });
     onJob?.(job.id);
     const deadline = Date.now() + timeoutMs;
+    let pollFailures = 0;
     for (;;) {
       await wait(2500);
       if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
-      const messages = await call<Message[]>(`conversations/${conversation}/messages`);
+      let messages: Message[];
+      try {
+        messages = await call<Message[]>(`conversations/${conversation}/messages`);
+        pollFailures = 0;
+      } catch (reason) {
+        if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
+        pollFailures += 1;
+        if (!isTransientPollError(reason) || pollFailures > MAX_TRANSIENT_POLL_ERRORS) throw reason;
+        continue;
+      }
       const answer = [...messages].reverse().find(item => item.role === "assistant");
-      if (answer) onPartial?.(answer.content);
+      if (answer) {
+        onStatus?.(answer.status);
+        onPartial?.(answer.content);
+      }
       if (answer?.status === "completed") return answer;
       if (answer && ["failed", "stopped"].includes(answer.status)) {
         const status = await call<{ error: string | null }>(`jobs/${job.id}`).catch(() => ({ error: null }));

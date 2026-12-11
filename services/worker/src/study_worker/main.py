@@ -37,11 +37,13 @@ from .rag import (
     follow_up_query,
     is_out_of_academic_scope,
     is_scope_refusal,
+    is_structured_study_request,
     normalize_citation_marks,
     review_missing_citations,
     should_reason,
     should_stream_thinking,
     strict_document_query,
+    structured_study_topic,
     validate_citations,
 )
 from .retrieval import (
@@ -960,6 +962,7 @@ class Pipeline:
         mode = payload.get("mode", "documents")
         subject = payload.get("subject")
         question = payload["question"]
+        structured_study = is_structured_study_request(question)
         explicit_subject = detect_explicit_subject(question)
         effective_subject = subject or explicit_subject
         guard(self.conn, job)
@@ -1011,7 +1014,12 @@ class Pipeline:
         anchor = history[0] if history and history[0]["role"] == "user" else None
         prior_images = self.follow_up_images(job, anchor["id"]) if (anchor and not image_documents) else {}
         query = follow_up_query(question, history, self.models.count)
-        search_query = clean_retrieval_query(query) or query
+        extracted_topic = structured_study_topic(question) if structured_study else ""
+        search_query = (
+            clean_retrieval_query(extracted_topic)
+            if extracted_topic
+            else (clean_retrieval_query(query) or query)
+        )
         live_thinking = (
             getattr(self.models, "supports_thinking_progress", False)
             and getattr(self.models, "supports_thinking_stream", False)
@@ -1171,13 +1179,18 @@ class Pipeline:
         topic_question = contextualize_search_question(question, history)
         has_topic = bool(extract_topic_phrase(topic_question))
         explicit_illustration = bool(ILLUSTRATION_REQUEST.search(question))
-        want_illustrations = has_topic and (
-            explicit_illustration
-            if history
-            else (explicit_illustration or concept_request(question))
+        want_illustrations = (
+            not structured_study
+            and has_topic
+            and (
+                explicit_illustration
+                if history
+                else (explicit_illustration or concept_request(question))
+            )
         )
         can_expand_web = (
-            mode in ("documents", "library")
+            not structured_study
+            and mode in ("documents", "library")
             and has_topic
             and not image_versions
             and not strict_document_query(question)
@@ -1333,7 +1346,7 @@ class Pipeline:
                     answer = close_visual_block(answer, question)
                     answer = normalize_citation_marks(answer)
                     has_text_sources = any(not item.get("question_image") for item in selected)
-                    if answer.strip() and has_text_sources and not re.search(r"\[S\d+\]", answer):
+                    if answer.strip() and has_text_sources and not structured_study and not re.search(r"\[S\d+\]", answer):
                         last_review_check = time.monotonic()
 
                         def check_review_active():
@@ -1473,7 +1486,7 @@ class Pipeline:
                     FIGURE_REF_RE.search(answer)
                     or any(FIGURE_REF_RE.search(item.get("content") or "") for item in cited_curriculum[:4])
                 )
-                if cited_curriculum and (want_illustrations or figure_ref_hit):
+                if not structured_study and cited_curriculum and (want_illustrations or figure_ref_hit):
                     try:
                         doc_figures = select_document_figures(
                             self.conn,
@@ -1624,9 +1637,16 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
                     LOG.warning("lease_lost")
                     raise
                 except Exception as exc:
-                    LOG.warning(
-                        json.dumps({"job_id": str(job["id"]), "event": "job_failed", "error_type": type(exc).__name__})
-                    )
+                    log_payload = {
+                        "job_id": str(job["id"]),
+                        "event": "job_failed",
+                        "error_type": type(exc).__name__,
+                    }
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        log_payload["status_code"] = exc.response.status_code
+                        if exc.request is not None:
+                            log_payload["path"] = exc.request.url.path
+                    LOG.warning(json.dumps(log_payload))
                     fail(conn, job, "Kết nối xử lý bị gián đoạn. Hệ thống tự thử lại tối đa 3 lần.")
                 finally:
                     heartbeat.set_active(None)

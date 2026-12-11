@@ -255,7 +255,7 @@ def test_thinking_uses_tighter_token_budget_than_research():
     assert "".join(value.generate([{"role": "user", "content": "q"}])) == "ok"
 
     assert seen_options[0][0] is True
-    assert seen_options[0][1]["num_ctx"] == THINKING_CONTEXT_TOKENS == 12288
+    assert seen_options[0][1]["num_ctx"] == THINKING_CONTEXT_TOKENS == 8192
     assert seen_options[0][1]["num_predict"] == THINKING_OUTPUT_TOKENS == 4096
     assert THINKING_CONTEXT_TOKENS < RESEARCH_CONTEXT_TOKENS == 16384
 
@@ -264,8 +264,100 @@ def test_thinking_uses_tighter_token_budget_than_research():
     assert seen_options[1][1]["num_predict"] == RESEARCH_OUTPUT_TOKENS
 
     assert seen_options[2][0] is False
-    assert seen_options[2][1]["num_ctx"] == DEFAULT_CONTEXT_TOKENS == 12288
+    assert seen_options[2][1]["num_ctx"] == DEFAULT_CONTEXT_TOKENS == 8192
     assert seen_options[2][1]["num_predict"] == DEFAULT_OUTPUT_TOKENS == 3584
+    value.http.close()
+
+
+def test_thinking_http_500_falls_back_to_chat_model_with_reduced_context():
+    from study_worker.models import FALLBACK_CONTEXT_TOKENS
+
+    seen_calls = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        if request.url.path == "/api/generate":
+            seen_calls.append(("unload", payload.get("model")))
+            return httpx.Response(200, json={})
+        seen_calls.append(("chat", payload.get("model"), payload.get("think"), payload["options"]["num_ctx"]))
+        if payload.get("think"):
+            return httpx.Response(500, json={"error": "runner crash"})
+        return httpx.Response(200, content=b'{"message":{"content":"recovered"},"done":true,"done_reason":"stop"}\n')
+
+    value = mocked(handler)
+    value.settings.thinking_model = "qwen3.5:4b-learnstep"
+    value.settings.chat_model = "qwen3.5:4b-learnstep"
+    resets = []
+    out = "".join(value.generate([{"role": "user", "content": "q"}], on_reset=lambda: resets.append(True), on_thinking=lambda _: None))
+    assert out == "recovered"
+    assert resets == [True]
+    assert ("chat", "qwen3.5:4b-learnstep", True, 8192) in seen_calls
+    assert ("chat", "qwen3.5:4b-learnstep", False, FALLBACK_CONTEXT_TOKENS) in seen_calls
+    value.http.close()
+
+
+def test_standard_http_500_retries_once_with_reduced_context_unless_output_started():
+    from study_worker.models import FALLBACK_CONTEXT_TOKENS
+
+    contexts = []
+
+    def recover_handler(request):
+        payload = json.loads(request.content)
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={})
+        contexts.append(payload["options"]["num_ctx"])
+        if len(contexts) == 1:
+            return httpx.Response(500, json={"error": "oom"})
+        return httpx.Response(200, content=b'{"message":{"content":"cards"},"done":true,"done_reason":"stop"}\n')
+
+    value = mocked(recover_handler)
+    resets = []
+    assert "".join(value.generate([{"role": "user", "content": "q"}], on_reset=lambda: resets.append(True))) == "cards"
+    assert contexts == [8192, FALLBACK_CONTEXT_TOKENS]
+    assert resets == [True]
+    value.http.close()
+
+    def permanent_500_handler(request):
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={})
+        return httpx.Response(500, json={"error": "oom"})
+
+    value2 = mocked(permanent_500_handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        list(value2.generate([{"role": "user", "content": "q"}]))
+    value2.http.close()
+
+
+def test_http_500_on_custom_qwen35_falls_back_to_installed_base_model_and_unloads_before_embed():
+    seen_calls = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3.5:4b-q4_K_M"}, {"name": "bge-m3:latest"}]})
+        payload = json.loads(request.content)
+        if request.url.path == "/api/generate":
+            seen_calls.append(("unload", payload.get("model")))
+            return httpx.Response(200, json={})
+        if request.url.path == "/api/embed":
+            seen_calls.append(("embed", payload.get("model")))
+            return httpx.Response(200, json={"embeddings": [[0.0] * 1024]})
+        model = payload.get("model")
+        seen_calls.append(("chat", model, payload["options"]["num_ctx"]))
+        if model == "qwen3.5:4b-learnstep":
+            return httpx.Response(500, json={"error": "cudaMalloc failed"})
+        return httpx.Response(200, content=b'{"message":{"content":"fallback cards"},"done":true,"done_reason":"stop"}\n')
+
+    value = mocked(handler)
+    value.settings.chat_model = "qwen3.5:4b-learnstep"
+    resets = []
+    out = "".join(value.generate([{"role": "user", "content": "q"}], on_reset=lambda: resets.append(True)))
+    assert out == "fallback cards"
+    assert len(resets) == 2
+    assert ("chat", "qwen3.5:4b-learnstep", 8192) in seen_calls
+    assert ("chat", "qwen3.5:4b-learnstep", 6144) in seen_calls
+    assert ("chat", "qwen3.5:4b-q4_K_M", 8192) in seen_calls
+    value.embed(["next"])
+    assert ("unload", "qwen3.5:4b-q4_K_M") in seen_calls
     value.http.close()
 
 
