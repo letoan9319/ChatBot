@@ -3,9 +3,9 @@ const mathOrCode = new RegExp([
   /^(?<indent> {0,3})(?<fence>(?<fenceChar>[\x60~])\k<fenceChar>{2,})[^\n]*\n[\s\S]*?(?:^\k<indent>\k<fence>\k<fenceChar>*[ \t]*(?=\r?$)|(?![\s\S]))/,
   /(?<ticks>\x60+)(?!\x60)[\s\S]*?(?<!\x60)\k<ticks>(?!\x60)/,
   /(?<!\\)\$\$(?<dollarBlock>[\s\S]*?)\$\$(?<citations>(?:[ \t]+\[S\d+\])*)/,
-  /(?<!\\)\$(?:\\.|[^$\r\n\\])+\$/,
+  /(?<!\\)\$(?<dollarInline>(?:\\.|[^$\r\n\\])+)\$/,
   /(?<!\\)\\\[(?<bracketBlock>[\s\S]*?)\\\]/,
-  /(?<!\\)\\\((?<inline>[^\r\n]*?)\\\)/,
+  /(?<!\\)\\\((?<inline>[\s\S]*?)\\\)/,
   /(?<![\]\\])\((?<bare>(?:[^()\r\n]|\([^()\r\n]*\))+)\)/,
 ].map((pattern) => pattern.source).join("|"), "gm");
 
@@ -19,15 +19,28 @@ function isBareTex(expression: string): boolean {
 }
 
 const explicitMath = /\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|(?<![\\$])(?<dollars>[$]{1,2})(?![$])[^$]+?\k<dollars>(?![$])/;
-const mathCommand = /\\(?:frac|dfrac|tfrac|sqrt|lim|sum|prod|int|sin|cos|tan|log|ln|exp|infty|pi|theta|alpha|beta|gamma|Delta|partial|nabla|to|rightarrow|cdot|times|left|right|begin|end|binom|vec|overline|mathbf)\b/;
+const mathCommand = new RegExp(
+  String.raw`\\(?:` + [
+    "frac|dfrac|tfrac|sqrt|lim|sum|prod|int|sin|cos|tan|log|ln|exp|infty|pi|theta|alpha|beta|gamma|Delta|partial|nabla",
+    "varepsilon|epsilon|delta|lambda|mu|sigma|omega|phi|varphi|psi|rho|tau|eta|zeta|kappa|chi|nu|xi|Gamma|Lambda|Sigma|Omega|Phi|Psi|Theta|Pi",
+    "leq|geq|neq|le|ge|ne|approx|equiv|sim|simeq|cong|propto|forall|exists|in|notin|subset|subseteq|supset|cup|cap|emptyset|pm|mp",
+    "iff|implies|impliedby|mapsto|leftarrow|rightarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow",
+    "to|cdot|times|left|right|begin|end|binom|vec|overline|mathbb|mathcal|mathrm|mathbf|operatorname|hat|bar|tilde|dot|ddot|limits|det|rank|dim|ker|tr|span",
+  ].join("|") + String.raw`)\b`,
+);
+
+function looksLikeInlineMath(trimmed: string): boolean {
+  if (!trimmed) return false;
+  return /\\[a-zA-Z]+|[=<>^_+*/|{}()[\]]/.test(trimmed) || /^[a-zA-Z0-9'.,-]+$/.test(trimmed);
+}
 
 function isStandaloneMath(text: string): boolean {
-  if (!text || explicitMath.test(text) || /[`$<>]/.test(text)) return false;
+  if (!text || explicitMath.test(text) || /[`$]/.test(text) || /<\/?[a-zA-Z]/.test(text)) return false;
   const body = text
     .replace(/\\(?:text|operatorname|mathrm|mathsf|mathbb|mathbf|begin|end)\{[^{}]*\}/g, "")
     .replace(/\\[a-zA-Z]+\*?/g, "");
   return (mathCommand.test(text) || /[a-zA-Z0-9})][_^][{a-zA-Z0-9-]/.test(text))
-    && /^[a-zA-Z0-9\s{}[\]().,_^+*/=|&!'":;~%#\\-]*$/.test(body)
+    && /^[a-zA-Z0-9\s{}[\]().,_^+*/=<>|&!'":;~%#\\-]*$/.test(body)
     && !/\b[a-zA-Z]{3,}\b/.test(body);
 }
 
@@ -45,15 +58,26 @@ export function normalizeChatMath(content: string): string {
   return content.replace(
     mathOrCode,
     (match: string, ...captures: unknown[]) => {
-      const { dollarBlock, citations, bracketBlock, inline, bare } = captures.at(-1) as
+      const { dollarBlock, citations, dollarInline, bracketBlock, inline, bare } = captures.at(-1) as
         Record<string, string | undefined>;
       const display = bracketBlock ?? dollarBlock;
       if (display?.trim()) {
         if (dollarBlock?.startsWith("\n") && dollarBlock.endsWith("\n") && !citations) return match;
         return "\n\n$$\n" + display.trim() + "\n$$\n\n" + (citations ?? "").trim();
       }
-      const expression = inline ?? (bare && isBareTex(bare) ? bare : undefined);
-      return expression?.trim() ? "$" + expression.trim() + "$" : match;
+      if (dollarInline !== undefined) {
+        const trimmed = dollarInline.trim();
+        if (trimmed && trimmed !== dollarInline && looksLikeInlineMath(trimmed)) {
+          return "$" + trimmed + "$";
+        }
+        return match;
+      }
+      if (inline !== undefined) {
+        const collapsed = inline.replace(/\s*\r?\n\s*/g, " ").trim();
+        return collapsed ? "$" + collapsed + "$" : match;
+      }
+      const expression = bare && isBareTex(bare) ? bare.trim() : undefined;
+      return expression ? "$" + expression + "$" : match;
     },
   );
 }

@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { gradeLabels, intervalLabel, nextReview, type Grade, type StudyCard } from "@/core/study-cards";
-import { Markdown } from "./markdown";
+import { cardStage, gradeLabels, intervalLabel, nextReview, type Grade, type StudyCard } from "@/core/study-cards";
+import { FlashcardBoard, type FlashcardItem } from "./flashcard-board";
 import styles from "./card-review.module.css";
 
 const grades: Grade[] = ["again", "hard", "good"];
@@ -27,81 +27,99 @@ export function CardReview({ cards, title, onClose }: {
   onClose: (reviewed: number) => void;
 }) {
   const [queue, setQueue] = useState(() => cards.map(card => ({ card, repeats: 0 })));
-  const [revealed, setRevealed] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [flipped, setFlipped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [tally, setTally] = useState<Record<Grade, number>>({ again: 0, hard: 0, good: 0 });
   const [done, setDone] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
-  const current = queue[0];
+
   const total = cards.length;
+  const safeIndex = queue.length ? Math.min(Math.max(index, 0), queue.length - 1) : 0;
+  const current = queue[safeIndex] ?? null;
   const finished = !current;
   const reviewed = tally.again + tally.hard + tally.good;
 
   useEffect(() => { dialog.current?.focus(); }, []);
 
   const answer = useCallback(async (grade: Grade) => {
-    if (!current || busy || !revealed) return;
+    if (!current || busy || !flipped) return;
     setBusy(true);
     setError("");
     try {
       await review(current.card, grade);
       setTally(value => ({ ...value, [grade]: value[grade] + 1 }));
       const requeue = grade === "again" && current.repeats < MAX_REPEATS;
-      setQueue(([head, ...rest]) => requeue ? [...rest, { card: { ...head.card, box: 1 }, repeats: head.repeats + 1 }] : rest);
+      const nextLength = requeue ? queue.length : queue.length - 1;
+      setQueue(entries => {
+        const target = entries[safeIndex];
+        if (!target) return entries;
+        const rest = entries.filter((_, idx) => idx !== safeIndex);
+        return requeue
+          ? [...rest, { card: { ...target.card, box: 1 }, repeats: target.repeats + 1 }]
+          : rest;
+      });
       if (!requeue) setDone(value => value + 1);
-      setRevealed(false);
+      setIndex(nextLength > 0 ? Math.min(safeIndex, nextLength - 1) : 0);
+      setFlipped(false);
     } catch (reason) {
       setError((reason as Error).message);
     } finally { setBusy(false); }
-  }, [busy, current, revealed]);
+  }, [busy, current, flipped, queue.length, safeIndex]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      if (event.key === "Escape") { onClose(reviewed); return; }
-      if (finished) return;
-      if (!revealed && (event.key === " " || event.key === "Enter")) { event.preventDefault(); setRevealed(true); return; }
-      const index = ["1", "2", "3"].indexOf(event.key);
-      if (revealed && index !== -1) { event.preventDefault(); void answer(grades[index]); }
+      if (event.key === "Escape") onClose(reviewed);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [answer, finished, onClose, revealed, reviewed]);
+  }, [onClose, reviewed]);
+
+  const boardItems: FlashcardItem[] = queue.map(entry => ({
+    id: `${entry.card.id}-${entry.repeats}`,
+    front: entry.card.front,
+    back: entry.card.back,
+    badge: cardStage(entry.card.box),
+    badgeTone: entry.card.box === 0 ? "new" : entry.card.box >= 3 ? "learned" : "learning",
+    meta: entry.repeats > 0 ? `Ôn lại lần ${entry.repeats}` : undefined,
+  }));
+
+  const gradeOptions = current
+    ? grades.map((grade, idx) => ({
+      grade,
+      label: gradeLabels[grade],
+      hint: intervalLabel(nextReview(current.card.box, grade).days),
+      keyHint: String(idx + 1),
+    }))
+    : undefined;
 
   return <div className={styles.backdrop}>
     <div ref={dialog} className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="review-title" tabIndex={-1}>
       <header className={styles.header}>
         <div>
           <h2 id="review-title">Ôn thẻ · {title}</h2>
-          <p className={styles.meta}>{finished ? "Đã ôn xong" : `Thẻ ${Math.min(done + 1, total)}/${total}`}</p>
+          <p className={styles.meta}>
+            {finished ? "Đã ôn xong" : `Đã hoàn tất ${done}/${total} thẻ · Còn ${queue.length} thẻ`}
+          </p>
         </div>
         <button type="button" onClick={() => onClose(reviewed)}>Đóng</button>
       </header>
       <progress className={styles.progress} value={done} max={total} aria-label={`Đã ôn ${done}/${total} thẻ`} />
 
-      {!finished && <section className={styles.card} aria-live="polite">
-        <div className={styles.face}>
-          <span className={styles.label}>Câu hỏi</span>
-          <Markdown content={current.card.front} chatMath />
-        </div>
-        {revealed && <div className={styles.face} data-back="true">
-          <span className={styles.label}>Đáp án</span>
-          <Markdown content={current.card.back} chatMath />
-        </div>}
-      </section>}
-
-      {!finished && !revealed && <div className={styles.actions}>
-        <button type="button" className={styles.primary} onClick={() => setRevealed(true)}>Hiện đáp án</button>
-        <span className={styles.meta}>Phím cách để lật thẻ</span>
-      </div>}
-      {!finished && revealed && <div className={styles.grades} role="group" aria-label="Bạn nhớ thẻ này thế nào?">
-        {grades.map((grade, index) => <button type="button" key={grade} data-grade={grade} disabled={busy}
-          onClick={() => answer(grade)}>
-          <strong>{gradeLabels[grade]}</strong>
-          <span>{intervalLabel(nextReview(current.card.box, grade).days)} · phím {index + 1}</span>
-        </button>)}
-      </div>}
+      {!finished && (
+        <FlashcardBoard
+          items={boardItems}
+          index={safeIndex}
+          onIndexChange={setIndex}
+          flipped={flipped}
+          onFlip={setFlipped}
+          deckLabel={`Ôn thẻ ${title}`}
+          gradingBusy={busy}
+          gradeOptions={gradeOptions}
+          onGrade={grade => void answer(grade)}
+        />
+      )}
 
       {finished && <section className={styles.summary} role="status">
         <strong>Bạn đã ôn {total} thẻ.</strong>

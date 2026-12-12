@@ -1010,7 +1010,8 @@ def build_prompt(
     if structured_study:
         system += (
             "Sử dụng định nghĩa, công thức và kiến thức trong nguồn tham khảo để soạn đúng mẫu người dùng yêu cầu; "
-            "không cần gắn nhãn [Sn] và không thêm lời dẫn.\n"
+            "công thức toán học viết đúng chuẩn KaTeX bằng $...$ hoặc $$...$$ cân bằng, không bọc công thức trong dấu `, "
+            "không viết \\$; không cần gắn nhãn [Sn] và không thêm lời dẫn.\n"
         )
     elif text_labels:
         label_str = ", ".join(text_labels)

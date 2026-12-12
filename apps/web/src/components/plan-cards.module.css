@@ -24,35 +24,172 @@
 .cards progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
 .cards progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; }
 
-.add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 12px; }
-.add .actions { grid-column: 1 / -1; }
-.add label { display: grid; gap: 4px; font-weight: 650; }
+.add {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-alt);
+}
+.addGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.addColumn {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+.addColumn label { display: grid; gap: 4px; font-weight: 650; }
 .cards textarea {
   width: 100%;
-  min-height: 3.2rem;
+  min-height: 4.5rem;
   padding: 8px 12px;
   border: 1px solid var(--control-line);
   border-radius: 9px;
-  background: var(--surface-alt);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   font-weight: 500;
   resize: vertical;
 }
+.previewBox {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.previewBox[data-back="true"] {
+  border-color: var(--green-line);
+  background: var(--primary-soft);
+}
+.previewBox :global(.markdown p) { margin-bottom: 6px; }
+.previewBox :global(.markdown p:last-child) { margin-bottom: 0; }
+.previewLabel {
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
 
-.list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.list details, .editor { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.editor { display: grid; gap: 8px; }
-.list summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; cursor: pointer; }
-.front { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
-.front p, .back p { margin: 0; }
-.back { margin: 8px 0; padding: 8px 12px; border-radius: 8px; background: var(--primary-soft); overflow-wrap: anywhere; }
+.deckBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.deckTabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-alt);
+}
+.cards .deckTab {
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 650;
+}
+.cards .deckTab[aria-selected="true"] {
+  border-color: var(--green-strong-line);
+  background: var(--surface);
+  color: var(--text);
+}
+.cards .deckTab[data-draft="true"][aria-selected="true"] {
+  border-color: var(--info-line);
+  background: var(--info-soft);
+  color: var(--info-ink);
+}
+
+.draftBanner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--info-line);
+  border-radius: 12px;
+  background: var(--info-soft);
+}
+.draftBanner strong {
+  display: block;
+  color: var(--info-ink);
+  font-size: .9375rem;
+}
+
 .badge { padding: 0 8px; border-radius: 999px; font-size: .75rem; font-weight: 650; background: var(--neutral-hover); color: var(--muted); }
 .badge[data-stage="learning"] { background: var(--warning-soft); color: var(--warning-ink); }
 .badge[data-stage="learned"] { background: var(--primary-soft); color: var(--primary-ink); }
-.error { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--danger-soft); color: var(--danger-ink); }
+.error, .notice { margin: 0; padding: 10px 14px; border-radius: 10px; }
+.error { background: var(--danger-soft); color: var(--danger-ink); }
+.notice { background: var(--primary-soft); color: var(--primary-ink); }
 
-.cards button {
+.quickList {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: var(--surface-alt);
+}
+.quickList summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 650;
+}
+.quickList ul {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.cards .quickItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-weight: 500;
+}
+.cards .quickItem[aria-current="true"] {
+  border-color: var(--green-strong-line);
+  background: var(--primary-soft);
+}
+.quickNum {
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.quickFront {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.quickFront :global(.markdown p) { margin: 0; }
+
+.cards :is(.header, .add, .draftBanner) button {
   padding: 7px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
@@ -60,11 +197,18 @@
   color: var(--text);
   font-weight: 650;
 }
-.cards button:hover:not(:disabled) { border-color: var(--green-strong-line); background: var(--neutral-hover); }
-.cards button:disabled { opacity: .6; cursor: not-allowed; }
-.cards .primary { background: var(--primary); border-color: var(--primary-edge); color: var(--on-primary); }
-.cards .primary:hover:not(:disabled) { background: var(--primary-hover); }
+.cards :is(.header, .add, .draftBanner) button:hover:not(:disabled) {
+  border-color: var(--green-strong-line);
+  background: var(--neutral-hover);
+}
+.cards :is(.header, .add, .draftBanner) button:disabled { opacity: .6; cursor: not-allowed; }
+.cards :is(.header, .add, .draftBanner) .primary {
+  background: var(--primary);
+  border-color: var(--primary-edge);
+  color: var(--on-primary);
+}
+.cards :is(.header, .add, .draftBanner) .primary:hover:not(:disabled) { background: var(--primary-hover); }
 
 @media (max-width: 660px) {
-  .add { grid-template-columns: minmax(0, 1fr); }
+  .addGrid { grid-template-columns: minmax(0, 1fr); }
 }

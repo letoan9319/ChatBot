@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { messageSchema } from "./validation";
 import {
   cardPrompt, cardsFromMistakes, cleanGenerated, parseCards, parseQuiz, practiceSchema, practiceScore, quizPrompt,
+  sanitizeCardMath,
 } from "./self-study-ai";
 
 // Mirrors the worker's EXERCISE_REQUEST and CONCEPT_QUESTION patterns (rag.py) with Unicode word boundaries.
@@ -22,7 +23,19 @@ describe("self-study generation prompts", () => {
       expect(prompt).toMatch(conceptQuestion);
     }
     expect(cardPrompt("Ma trận", "linear-algebra", 5, true)).toContain("tài liệu đã chọn");
+    expect(cardPrompt("Ma trận", "linear-algebra", 5, true)).toMatch(/^Soạn 5 thẻ ghi nhớ(?=\s)/);
     expect(quizPrompt("Ma trận", "linear-algebra", 5, false)).toContain("giáo trình của môn");
+  });
+});
+
+describe("sanitizeCardMath", () => {
+  it("unwraps backticked formulas, unescapes dollars, trims inner spacing, and closes unbalanced math", () => {
+    expect(sanitizeCardMath("Với mọi `$\\varepsilon > 0$` và `\\lim_{x \\to a} f(x)`"))
+      .toBe("Với mọi $\\varepsilon > 0$ và $\\lim_{x \\to a} f(x)$");
+    expect(sanitizeCardMath("Đạo hàm \\$f'(x) = 2x\\$")).toBe("Đạo hàm $f'(x) = 2x$");
+    expect(sanitizeCardMath("Điều kiện $ \\delta > 0 $ và giá trị \\$50")).toBe("Điều kiện $\\delta > 0$ và giá trị \\$50");
+    expect(sanitizeCardMath("Với $\\varepsilon > 0$, ta có $\\delta > 0."))
+      .toBe("Với $\\varepsilon > 0$, ta có $\\delta > 0$.");
   });
 });
 
@@ -52,6 +65,9 @@ describe("parsing generated content", () => {
     expect(parseCards(answer)).toEqual([
       { front: "Đạo hàm của $\\sin x$?", back: "$\\cos x$" },
       { front: "Định lý Rolle phát biểu gì?", back: "Nếu $f$ liên tục trên $[a,b]$,\nkhả vi trên $(a,b)$ và $f(a) = f(b)$\nthì tồn tại $c$ với $f'(c) = 0$." },
+    ]);
+    expect(parseCards("Thẻ 1:\n- **Hỏi:** Cho `\\varepsilon > 0`?\n- **Đáp:** Tồn tại \\$\\delta > 0\\$")).toEqual([
+      { front: "Cho $\\varepsilon > 0$?", back: "Tồn tại $\\delta > 0$" },
     ]);
     expect(parseCards("Không có thẻ nào")).toEqual([]);
   });

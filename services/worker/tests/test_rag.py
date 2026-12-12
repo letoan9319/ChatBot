@@ -879,6 +879,7 @@ def test_structured_study_requests_skip_visuals_reasoning_and_citation_rules():
         assert "Không tiết lộ giá trị cuối" not in messages[0]["content"]
         assert "Nhãn nguồn hợp lệ duy nhất" not in messages[0]["content"]
         assert "không cần gắn nhãn [Sn]" in messages[0]["content"]
+        assert "KaTeX" in messages[0]["content"]
         assert "GT1.pdf" in messages[0]["content"]
         assert messages[-1]["content"] == prompt_text
 
