@@ -68,12 +68,17 @@ function signingKey(secretAccessKey: string, dateStamp: string): Buffer {
   return hmac(kService, "aws4_request");
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function canonicalQuery(params: Record<string, string>): string {
   return Object.entries(params)
+    .map(([key, value]) => [encodeRfc3986(key), encodeRfc3986(value)] as const)
     .sort(([aKey, aVal], [bKey, bVal]) =>
-      aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+      aKey === bKey ? compareCodePoints(aVal, bVal) : compareCodePoints(aKey, bKey),
     )
-    .map(([key, value]) => `${encodeRfc3986(key)}=${encodeRfc3986(value)}`)
+    .map(([key, value]) => `${key}=${value}`)
     .join("&");
 }
 

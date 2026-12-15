@@ -20,6 +20,11 @@ export type PublishedDocument = ManageableDocument & {
 
 const date = new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium", timeZone: "Asia/Ho_Chi_Minh" });
 
+function formatPublishedDate(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "Chưa rõ ngày" : date.format(parsed);
+}
+
 function PublicationForm({ id, publish, action, pending }: {
   id: string;
   publish: boolean;
@@ -46,7 +51,7 @@ function PublicationForm({ id, publish, action, pending }: {
           ) : (
             <p>Tài liệu sẽ rời kho chung và ngừng được dùng làm nguồn chung. Tệp gốc vẫn thuộc về người đã tải lên.</p>
           )}
-          <button className={publish ? "button small" : `button secondary small ${styles.danger}`}>
+          <button type="submit" className={publish ? "button small" : `button secondary small ${styles.danger}`}>
             {pending ? "Đang cập nhật…" : publish ? "Xác nhận công bố" : "Xác nhận thu hồi"}
           </button>
         </fieldset>
@@ -76,7 +81,7 @@ export function KnowledgeManager({ documents, published }: {
               <li className={styles.row} key={document.id}>
                 <div className={styles.document}>
                   <Link href={`/study/documents/${document.id}`}>{document.name}</Link>
-                  <p>{subjects[document.subject]} · {document.file_type.toUpperCase()} · Công bố ngày {date.format(new Date(document.published_at))}</p>
+                  <p>{subjects[document.subject]} · {document.file_type.toUpperCase()} · Công bố ngày {formatPublishedDate(document.published_at)}</p>
                   {document.description && <p className={styles.description}>{document.description}</p>}
                 </div>
                 <PublicationForm id={document.id} publish={false} action={action} pending={pending} />

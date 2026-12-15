@@ -80,6 +80,14 @@ describe("Cloudflare R2 SigV4 storage helper", () => {
     expect(getUrl.searchParams.get("response-content-disposition")).toContain(
       "filename*=UTF-8''",
     );
+    // AWS SigV4 requires ASCII/code-point sort: uppercase 'X-Amz-*' must precede lowercase 'response-*'.
+    const paramNames = Array.from(getUrl.searchParams.keys());
+    expect(paramNames.indexOf("X-Amz-Algorithm")).toBeLessThan(
+      paramNames.indexOf("response-content-disposition"),
+    );
+    expect(paramNames.indexOf("X-Amz-SignedHeaders")).toBeLessThan(
+      paramNames.indexOf("response-content-disposition"),
+    );
   });
 
   it("builds signed HEAD headers and parses Content-Length and Content-Type cleanly", async () => {

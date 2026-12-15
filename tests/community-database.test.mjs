@@ -54,6 +54,8 @@ before(async () => {
     "202611280003_r2_storage_quota.sql",
     "202611300001_study_cards.sql",
     "202612010001_practice_attempts.sql",
+    "202612020001_document_figures.sql",
+    "202612150001_security_and_figure_fixes.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1092,11 +1094,25 @@ test("R2 90% free-tier safety caps block writes and reads before exceeding limit
       /STORAGE_OPS_LIMIT_REACHED/,
     );
 
-    // Class B cap (2) allows 2 ops and blocks the 3rd.
-    await rpc(user, "app_consume_storage_op", ["class_b", 1]);
-    await rpc(user, "app_consume_storage_op", ["class_b", 1]);
+    // Authenticated learners must NOT be able to exhaust global R2 quota directly.
     await assert.rejects(
       rpc(user, "app_consume_storage_op", ["class_b", 1]),
+      /permission denied/,
+    );
+
+    // Server-side service_role consumes Class B ops: cap (2) allows 2 ops and blocks the 3rd.
+    const asService = async (fn) => {
+      await db.exec("set role service_role");
+      try {
+        return await fn();
+      } finally {
+        await db.exec("reset role");
+      }
+    };
+    await asService(() => db.query("select app_consume_storage_op('class_b', 1)"));
+    await asService(() => db.query("select app_consume_storage_op('class_b', 1)"));
+    await assert.rejects(
+      asService(() => db.query("select app_consume_storage_op('class_b', 1)")),
       /STORAGE_OPS_LIMIT_REACHED/,
     );
   } finally {
@@ -1106,4 +1122,69 @@ test("R2 90% free-tier safety caps block writes and reads before exceeding limit
        where id = 1`,
     );
   }
+});
+
+test("document_figures enforces table privileges, index_version matching, and Supabase storage figure RLS", async () => {
+  const owner = await learner();
+  const other = await learner();
+  const doc = await rpc(owner, "app_upload_intent", ["textbook.pdf", 50000, "calculus", randomUUID(), "supabase"]);
+  await db.query("update documents set status='ready', index_version=2 where id=$1", [doc.id]);
+
+  const currentFigId = randomUUID();
+  const staleFigId = randomUUID();
+  const currentPath = `figures/${doc.id}/${currentFigId}.jpg`;
+  const stalePath = `figures/${doc.id}/${staleFigId}.jpg`;
+
+  await db.query(
+    `insert into public.document_figures(
+      id, document_id, user_id, index_version, page, ordinal, kind, storage_path, storage_provider, mime_type, width, height
+    ) values
+      ($1, $3, $4, 2, 1, 0, 'embedded', $5, 'supabase', 'image/jpeg', 300, 200),
+      ($2, $3, $4, 1, 1, 0, 'embedded', $6, 'supabase', 'image/jpeg', 300, 200)`,
+    [currentFigId, staleFigId, doc.id, owner, currentPath, stalePath],
+  );
+  await db.query(
+    "insert into storage.objects(bucket_id, name) values ('documents', $1), ('documents', $2)",
+    [currentPath, stalePath],
+  );
+
+  // Authenticated learners cannot mutate document_figures directly.
+  await asUser(owner, async () => {
+    await assert.rejects(
+      db.query("delete from public.document_figures where id=$1", [currentFigId]),
+      /permission denied/,
+    );
+    const visible = await db.query("select id from public.document_figures where document_id=$1", [doc.id]);
+    assert.deepEqual(visible.rows.map((r) => r.id), [currentFigId]);
+    const storageRows = await db.query(
+      "select name from storage.objects where bucket_id='documents' and name in ($1, $2)",
+      [currentPath, stalePath],
+    );
+    assert.deepEqual(storageRows.rows.map((r) => r.name), [currentPath]);
+  });
+
+  // app_document_figure serves current version and hides stale version & unauthorized docs.
+  const fig = await rpc(owner, "app_document_figure", [doc.id, currentFigId]);
+  assert.equal(fig.id, currentFigId);
+  await assert.rejects(rpc(owner, "app_document_figure", [doc.id, staleFigId]), /NOT_FOUND/);
+  await assert.rejects(rpc(other, "app_document_figure", [doc.id, currentFigId]), /NOT_FOUND/);
+  await asUser(other, async () => {
+    const storageRows = await db.query(
+      "select name from storage.objects where bucket_id='documents' and name=$1",
+      [currentPath],
+    );
+    assert.equal(storageRows.rows.length, 0);
+  });
+
+  // Once published to knowledge_documents, other learners can read the current figure via storage RLS.
+  await db.query("insert into public.knowledge_documents(document_id, description) values($1, 'shared')", [doc.id]);
+  const sharedFig = await rpc(other, "app_document_figure", [doc.id, currentFigId]);
+  assert.equal(sharedFig.storage_path, currentPath);
+  await asUser(other, async () => {
+    const storageRows = await db.query(
+      "select name from storage.objects where bucket_id='documents' and name=$1",
+      [currentPath],
+    );
+    assert.deepEqual(storageRows.rows.map((r) => r.name), [currentPath]);
+  });
 });

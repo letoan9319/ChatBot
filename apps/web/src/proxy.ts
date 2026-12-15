@@ -35,7 +35,7 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // The group image route authenticates and caps its own request body.
-    "/((?!api/groups/[^/]+/images(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    // Large-body API routes authenticate and enforce their own request size limits.
+    "/((?!api/(?:groups/[^/]+/images|course/manage|practice|cards)(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

@@ -83,7 +83,7 @@ export function CourseManager() {
   }
 
   function choose(lessonId: string) {
-    if (lessonId === selected || generating || !confirmLeave()) return;
+    if (lessonId === selected || busy || generating || !confirmLeave()) return;
     setSelected(lessonId);
     setDraft(toDraft(lessons[lessonId]));
     setPreview(false);
@@ -91,7 +91,7 @@ export function CourseManager() {
   }
 
   function changeSubject(value: Subject) {
-    if (value === subject || generating || !confirmLeave()) return;
+    if (value === subject || busy || generating || !confirmLeave()) return;
     setSubject(value);
     setSelected(null);
     setDraft(emptyDraft);
@@ -184,7 +184,7 @@ export function CourseManager() {
 
   return <div className={styles.manager}>
     <nav className={styles.subjects} aria-label="Môn học">
-      {subjectIds.map(id => <button type="button" key={id} aria-pressed={id === subject} disabled={Boolean(generating)}
+      {subjectIds.map(id => <button type="button" key={id} aria-pressed={id === subject} disabled={busy || Boolean(generating)}
         onClick={() => changeSubject(id)}>{subjects[id]}</button>)}
     </nav>
     <div className={styles.layout}>
@@ -198,7 +198,7 @@ export function CourseManager() {
             const status = lessons[lesson.id]?.status;
             return <li key={lesson.id}>
               <button type="button" aria-current={lesson.id === selected ? "true" : undefined}
-                disabled={Boolean(generating)} onClick={() => choose(lesson.id)}>
+                disabled={busy || Boolean(generating)} onClick={() => choose(lesson.id)}>
                 <span>{chapter.number}.{index + 1} {lesson.title}</span>
                 <span className={styles.status} data-status={status ?? "empty"}>
                   {status === "published" ? "Đã công bố" : status === "draft" ? "Nháp" : "Chưa soạn"}
@@ -305,7 +305,8 @@ export function CourseManager() {
           </fieldset>
 
           <div className={styles.actions}>
-            <button type="button" className={styles.primary} disabled={busy || Boolean(generating) || !draft.body.trim()}
+            <button type="button" className={styles.primary}
+              disabled={busy || Boolean(generating) || !draft.body.trim() || (current?.status === "published" && !dirty)}
               onClick={() => save(true)}>{busy ? "Đang lưu…" : current?.status === "published" && !dirty ? "Đã công bố" : "Công bố"}</button>
             <button type="button" disabled={busy || Boolean(generating)} onClick={() => save(false)}>
               {current?.status === "published" ? "Gỡ công bố và lưu nháp" : "Lưu nháp"}

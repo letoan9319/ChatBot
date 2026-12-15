@@ -48,10 +48,12 @@ export async function setPublication(
       DOCUMENT_NOT_PUBLISHABLE: "Chỉ có thể công bố tài liệu của bạn đã xử lý xong.",
       INVALID_INPUT: "Thông tin công bố không hợp lệ.",
     };
-    return { error: true, message: messages[error.message] ?? "Không thể cập nhật kho chung. Hãy thử lại." };
+    const code = Object.keys(messages).find((key) => error.message.includes(key));
+    return { error: true, message: (code && messages[code]) || "Không thể cập nhật kho chung. Hãy thử lại." };
   }
 
   revalidatePath("/admin/knowledge");
+  revalidatePath("/admin");
   return {
     error: false,
     message: action === "publish"

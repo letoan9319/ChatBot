@@ -44,12 +44,17 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
   isCancelled?: () => boolean;
   timeoutMs?: number;
 }): Promise<Message> {
+  if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
   const conversation = (await call<{ id: string }>("conversations", "POST", { key: crypto.randomUUID(), temporary: true })).id;
+  let jobId: string | null = null;
   try {
+    if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
     const job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
       question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
     });
+    jobId = job.id;
     onJob?.(job.id);
+    if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
     const deadline = Date.now() + timeoutMs;
     let pollFailures = 0;
     for (;;) {
@@ -78,6 +83,9 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
       if (Date.now() > deadline) throw new Error("AI phản hồi quá lâu. Hãy kiểm tra máy xử lý rồi thử lại.");
     }
   } finally {
+    if (isCancelled?.() && jobId) {
+      void stopGeneration(jobId);
+    }
     void call(`conversations/${conversation}`, "DELETE").catch(() => undefined);
   }
 }

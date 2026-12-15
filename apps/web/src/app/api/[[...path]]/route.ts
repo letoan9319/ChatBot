@@ -5,7 +5,7 @@ import { learningPlanSchema } from "@/core/learning-plan";
 import { lessonIdSchema, lessonSaveSchema, quizSubmitSchema } from "@/core/course";
 import { practiceSchema } from "@/core/self-study-ai";
 import { addCardsSchema, CARD_COLUMNS, editCardSchema, MAX_CARDS_PER_PLAN, reviewSchema, studyToday } from "@/core/study-cards";
-import { sessionClient, storageAdmin } from "@/core/supabase-server";
+import { serviceClient, sessionClient, storageAdmin } from "@/core/supabase-server";
 import {
   createR2SignedDownloadUrl,
   createR2SignedUploadUrl,
@@ -152,8 +152,8 @@ async function handle(request: NextRequest) {
       );
     }
     const imagePost = request.method === "POST" && /^\/api\/groups\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
-    // Reviewed lectures and answered practice tests are larger than ordinary JSON requests.
-    const lessonPost = request.method === "POST" && /^\/api\/(?:course\/manage|practice)\/?$/.test(request.nextUrl.pathname);
+    // Reviewed lectures, answered practice tests, and card batches can exceed 16 KB JSON.
+    const lessonPost = request.method === "POST" && /^\/api\/(?:course\/manage|practice|cards)\/?$/.test(request.nextUrl.pathname);
     const bodyLimit = imagePost ? 710_000 : lessonPost ? LESSON_JSON_BYTES : undefined;
     if (request.method !== "GET") checkMutationRequest(request, bodyLimit);
     const db = await sessionClient();
@@ -448,6 +448,9 @@ async function handle(request: NextRequest) {
           p_group: uuid.parse(rawId), p_message: uuid.parse(parts[3]),
         });
         checkCommunity(error);
+        if (!data || typeof data.image !== "string" || typeof data.mime !== "string") {
+          throw new ApiError(404, "Không tìm thấy ảnh.");
+        }
         return new Response(new Uint8Array(Buffer.from(data.image, "base64")), {
           headers: {
             "Content-Type": data.mime,
@@ -534,7 +537,10 @@ async function handle(request: NextRequest) {
         throw new ApiError(503, "Cấu hình AI chưa được cập nhật. Vui lòng áp dụng migration embedding_profiles.");
       }
       check(providerError);
-      const { data: ocrAvailable } = await db.rpc("app_ocr_available");
+      const { data: ocrAvailable, error: ocrError } = await db.rpc("app_ocr_available");
+      if (ocrError && !["PGRST202", "42883"].includes(ocrError.code || "")) {
+        check(ocrError);
+      }
       const { data: active, error: activeError } = await db
         .from("jobs")
         .select("id,payload")
@@ -543,12 +549,17 @@ async function handle(request: NextRequest) {
         .limit(1)
         .maybeSingle();
       check(activeError);
+      const activePayload = active?.payload && typeof active.payload === "object"
+        ? (active.payload as { conversation_id?: unknown; temporary?: unknown })
+        : null;
+      const activeConversationId =
+        typeof activePayload?.conversation_id === "string" ? activePayload.conversation_id : null;
       return json({
         online: Boolean(data),
         ocrAvailable: ocrAvailable === true,
         provider: ["openrouter", "ollama", "ollama_with_openrouter_fallback"].includes(provider) ? provider : null,
-        activeChat: active
-          ? { id: active.id, conversation_id: active.payload.conversation_id, ...(active.payload.temporary ? { temporary: true } : {}) }
+        activeChat: active && activeConversationId
+          ? { id: active.id, conversation_id: activeConversationId, ...(activePayload?.temporary ? { temporary: true } : {}) }
           : null,
       });
     }
@@ -567,11 +578,7 @@ async function handle(request: NextRequest) {
           if (!isR2Configured()) {
             throw new ApiError(503, "Dịch vụ lưu trữ tệp R2 chưa được cấu hình.");
           }
-          const { error: opError } = await db.rpc("app_consume_storage_op", {
-            p_kind: "class_b",
-            p_count: 1,
-          });
-          check(opError);
+          await consumeR2Op("class_b", 1);
           signedUrl = createR2SignedDownloadUrl(fig.storage_path, {
             expiresSeconds: 300,
           });
@@ -605,11 +612,7 @@ async function handle(request: NextRequest) {
             if (!isR2Configured()) {
               throw new ApiError(503, "Dịch vụ lưu trữ tệp R2 chưa được cấu hình.");
             }
-            const { error: opError } = await db.rpc("app_consume_storage_op", {
-              p_kind: "class_b",
-              p_count: 1,
-            });
-            check(opError);
+            await consumeR2Op("class_b", 1);
             signedUrl = createR2SignedDownloadUrl(doc.storage_path, {
               expiresSeconds: 120,
               downloadName: doc.file_type === "docx" ? doc.name : undefined,
@@ -672,17 +675,22 @@ async function handle(request: NextRequest) {
           return json({ document: doc, upload: null });
         // Storage upload tokens last two hours. Bound re-signing so the worker
         // can perform a final cleanup after every issued token has expired.
-        if (Date.now() - Date.parse(doc.created_at) > 3600000)
+        const createdAt = Date.parse(doc.created_at);
+        if (!Number.isFinite(createdAt) || Date.now() - createdAt > 3600000)
           throw new ApiError(
             409,
             "Phiên tải lên đã hết hạn. Xác nhận file đã tải hoặc xóa bản tải dở và thử lại.",
           );
-        if (doc.storage_provider === "r2" || useR2) {
+        if (doc.storage_provider === "r2") {
+          if (!isR2Configured()) {
+            throw new ApiError(503, "Dịch vụ lưu trữ tệp R2 chưa được cấu hình.");
+          }
           const contentType = fileTypeMime(doc.file_type);
           if (!contentType) throw new ApiError(400, "Định dạng tệp không được hỗ trợ.");
           const url = createR2SignedUploadUrl(doc.storage_path, contentType, 3600);
           return json({ document: doc, upload: { provider: "r2", url, contentType } }, 201);
         }
+        requireStorageConfiguration();
         const { data: upload, error: uploadError } =
           await storageAdmin().createSignedUploadUrl(doc.storage_path, {
             upsert: false,
@@ -714,11 +722,7 @@ async function handle(request: NextRequest) {
             if (!isR2Configured()) {
               throw new ApiError(503, "Dịch vụ lưu trữ tệp R2 chưa được cấu hình.");
             }
-            const { error: opError } = await db.rpc("app_consume_storage_op", {
-              p_kind: "class_b",
-              p_count: 1,
-            });
-            check(opError);
+            await consumeR2Op("class_b", 1);
             const info = await headR2Object(doc.storage_path);
             if (!info) throw new ApiError(400, "File chưa được tải lên thành công.");
             uploadedSize = info.size;
@@ -900,5 +904,14 @@ function requireStorageConfiguration() {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
     throw new ApiError(503, "Dịch vụ tải tài liệu chưa được cấu hình. Vui lòng liên hệ quản trị viên.");
   }
+}
+
+async function consumeR2Op(kind: "class_a" | "class_b", count = 1) {
+  requireStorageConfiguration();
+  const { error } = await serviceClient().rpc("app_consume_storage_op", {
+    p_kind: kind,
+    p_count: count,
+  });
+  check(error);
 }
 export { handle as GET, handle as POST, handle as DELETE };

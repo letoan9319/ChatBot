@@ -87,4 +87,29 @@ describe("generateWithTutor polling resilience", () => {
     expect(calls).toContain("DELETE /api/conversations/conv-temp-2");
     expect(GenerationCancelled).toBeDefined();
   });
+
+  it("stops the backend job and cleans up if cancelled immediately after message submission", async () => {
+    const calls: string[] = [];
+    let cancelled = false;
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url}`);
+      if (url === "/api/conversations" && method === "POST") return jsonResponse({ id: "conv-temp-3" }, 201);
+      if (url === "/api/conversations/conv-temp-3/messages" && method === "POST") {
+        cancelled = true;
+        return jsonResponse({ id: "job-3" }, 202);
+      }
+      if (url === "/api/jobs/job-3/stop" && method === "POST") return jsonResponse({ status: "stopped" });
+      if (url === "/api/conversations/conv-temp-3" && method === "DELETE") return jsonResponse({ deleted: 1 });
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }));
+
+    await expect(
+      generateWithTutor({ question: "Soạn bài", isCancelled: () => cancelled }),
+    ).rejects.toBeInstanceOf(GenerationCancelled);
+    expect(calls).toContain("POST /api/jobs/job-3/stop");
+    expect(calls).toContain("DELETE /api/conversations/conv-temp-3");
+  });
 });

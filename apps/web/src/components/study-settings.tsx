@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { avatarIds, avatarLabels, type AvatarId } from "@/core/pixel-packs";
 import { DEFAULT_STUDY_PREFERENCES, type StudyPreferences } from "@/core/study-preferences";
 import type { ThemePreference } from "@/core/theme";
@@ -19,6 +19,9 @@ export function StudySettings({ preferences, onChange, storageAvailable, avatar,
 }) {
   const { preference, setPreference } = useTheme();
   const [selectedAvatar, setSelectedAvatar] = useState(avatar);
+  useEffect(() => {
+    setSelectedAvatar(avatar);
+  }, [avatar]);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const [avatarError, setAvatarError] = useState("");
@@ -105,7 +108,7 @@ export function StudySettings({ preferences, onChange, storageAvailable, avatar,
         <div className={styles.settingsFooter}>
           <p role="status">{storageAvailable ? "Thay đổi được lưu tự động trên trình duyệt này."
             : "Thay đổi đang áp dụng ở tab này. Trình duyệt chưa cho phép lưu cài đặt."}</p>
-          <button onClick={() => { onChange({ ...DEFAULT_STUDY_PREFERENCES }); setPreference("system"); }}>Khôi phục mặc định</button>
+          <button type="button" onClick={() => { onChange({ ...DEFAULT_STUDY_PREFERENCES }); setPreference("system"); }}>Khôi phục mặc định</button>
         </div>
       </div>
     </section>

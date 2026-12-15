@@ -75,8 +75,28 @@ class IndexMismatch(Exception):
     pass
 
 
-def connect(settings):
-    return psycopg.connect(settings.database_url, autocommit=True, row_factory=dict_row, connect_timeout=15)
+def connect(settings, *, lock_timeout=None, statement_timeout=None):
+    conn = psycopg.connect(
+        settings.database_url,
+        autocommit=True,
+        row_factory=dict_row,
+        connect_timeout=15,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+    )
+    try:
+        conn.execute("select set_config('idle_in_transaction_session_timeout', '30s', false)")
+        if lock_timeout is not None:
+            conn.execute("select set_config('lock_timeout', %s, false)", (lock_timeout,))
+        if statement_timeout is not None:
+            conn.execute("select set_config('statement_timeout', %s, false)", (statement_timeout,))
+    except Exception:
+        with suppress(Exception):
+            conn.close()
+        raise
+    return conn
 
 
 class ChatStopped(Exception):
@@ -111,39 +131,42 @@ class Heartbeat(threading.Thread):
         while not self.stopped.is_set():
             try:
                 if conn is None or conn.closed:
-                    conn = connect(self.settings)
+                    conn = connect(self.settings, lock_timeout="5s", statement_timeout="15s")
                 with self.lock:
                     job = self.active
+                # Keep the heartbeat upsert autocommitted so a dropped socket cannot hold a row lock.
+                conn.execute(
+                    """insert into public.worker_heartbeats(id,last_seen,ai_provider,chat_fallback_enabled)
+                    values(%s,now(),%s,%s) on conflict(id) do update set
+                    last_seen=excluded.last_seen,ai_provider=excluded.ai_provider,
+                    chat_fallback_enabled=excluded.chat_fallback_enabled""",
+                    (self.worker_id, self.settings.ai_provider, self.settings.chat_fallback == "openrouter"),
+                )
+                if job:
                     with conn.transaction():
-                        conn.execute(
-                            """insert into public.worker_heartbeats(id,last_seen,ai_provider,chat_fallback_enabled)
-                            values(%s,now(),%s,%s) on conflict(id) do update set
-                            last_seen=excluded.last_seen,ai_provider=excluded.ai_provider,
-                            chat_fallback_enabled=excluded.chat_fallback_enabled""",
-                            (self.worker_id, self.settings.ai_provider, self.settings.chat_fallback == "openrouter"),
-                        )
-                        if job:
-                            current = conn.execute(
-                                "select id from public.jobs where id=%s and lease_token=%s and status='running' for update",
-                                (job["id"], job["lease_token"]),
-                            ).fetchone()
-                            if current:
-                                conn.execute("select pgmq.set_vt('study_jobs',%s,%s)", (job["queue_id"], LEASE_SECONDS))
-                            else:
-                                self.lost.set()
-            except Exception:
+                        current = conn.execute(
+                            "select id from public.jobs where id=%s and lease_token=%s and status='running' for update",
+                            (job["id"], job["lease_token"]),
+                        ).fetchone()
+                        if current:
+                            conn.execute("select pgmq.set_vt('study_jobs',%s,%s)", (job["queue_id"], LEASE_SECONDS))
+                        else:
+                            with self.lock:
+                                if self.active and self.active.get("id") == job.get("id"):
+                                    self.lost.set()
+            except Exception as exc:
                 self.lost.set()
                 if conn:
-                    conn.close()
+                    with suppress(Exception):
+                        conn.close()
                 conn = None
-                LOG.warning("heartbeat_failed")
+                LOG.warning("heartbeat_failed error_type=%s", type(exc).__name__)
             self.stopped.wait(15)
         if conn:
-            try:
+            with suppress(Exception):
                 conn.execute("delete from public.worker_heartbeats where id=%s", (self.worker_id,))
-            except Exception:
-                pass
-            conn.close()
+            with suppress(Exception):
+                conn.close()
 
 
 def claim(conn, *, mineru_available=False):
@@ -387,10 +410,16 @@ class Pipeline:
             else None
         )
 
-    def _consume_r2_class_b(self):
+    def _consume_r2_op(self, kind: str, count: int = 1):
         if isinstance(self.conn, psycopg.Connection):
             with self.conn.transaction():
-                self.conn.execute("select app_private.consume_storage_op('class_b', 1)")
+                self.conn.execute("select app_private.consume_storage_op(%s, %s)", (kind, count))
+
+    def _consume_r2_class_b(self):
+        self._consume_r2_op("class_b", 1)
+
+    def _consume_r2_class_a(self):
+        self._consume_r2_op("class_a", 1)
 
     def _open_document_stream(self, doc):
         if doc.get("storage_provider") == "r2":
@@ -416,6 +445,7 @@ class Pipeline:
 
     def _upload_figure_bytes(self, storage_path: str, data: bytes, mime_type: str) -> str:
         if self.r2 is not None:
+            self._consume_r2_class_a()
             self.r2.put_bytes(storage_path, data, mime_type)
             return "r2"
         response = self.storage.post(

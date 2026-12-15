@@ -88,6 +88,9 @@ export default async function AdminPage({
             <Link className={styles.back} href="/admin/knowledge">
               Quản lý tài liệu chung
             </Link>
+            <Link className={styles.back} href="/admin/course">
+              Soạn lộ trình học
+            </Link>
           </nav>
           <ThemeToggle />
         </div>

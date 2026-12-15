@@ -149,6 +149,7 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
   const isPublished = overview.published.some(item => item.lesson_id === lessonId);
   const [lesson, setLesson] = useState<PublishedLesson | null>(null);
   const [loading, setLoading] = useState(isPublished);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [answers, setAnswers] = useState<(number | null)[]>([]);
   const [result, setResult] = useState<QuizResult | null>(null);
@@ -158,12 +159,14 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
   useEffect(() => {
     if (!isPublished) return;
     let active = true;
+    setLoading(true);
+    setError("");
     call<PublishedLesson>(`course/lessons/${lessonId}`)
       .then(data => { if (active) { setLesson(data); setAnswers(data.quiz.map(() => null)); } })
       .catch(reason => { if (active) setError((reason as Error).message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [isPublished, lessonId]);
+  }, [isPublished, lessonId, attempt]);
 
   const ordered = subjectLessons(subject);
   const position = ordered.findIndex(item => item.id === lessonId);
@@ -224,7 +227,7 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
       <Markdown content={lesson.body} chatMath sources={sources}
         onOpenSource={source => window.open(`/study/documents/${source.document_id}${source.chunk_id ? `?chunk=${source.chunk_id}` : ""}`, "_blank", "noopener")} />
     </section>}
-    {!loading && !lesson && <section className={styles.notice}>
+    {!loading && !lesson && !isPublished && <section className={styles.notice}>
       <strong>Bài giảng chính thức đang được biên soạn</strong>
       <p>Trong lúc chờ, bạn có thể nhờ trợ giảng giảng bài này dựa trên giáo trình trong kho chung, rồi đánh dấu đã học xong.</p>
     </section>}
@@ -261,11 +264,14 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
       </div>
     </form>}
 
-    {!loading && quiz.length === 0 && !passed && <div className={styles.actions}>
+    {!loading && (!isPublished || (lesson && quiz.length === 0)) && !passed && !error && <div className={styles.actions}>
       <button type="button" className={styles.primary} disabled={busy} onClick={complete}>{busy ? "Đang lưu…" : "Đánh dấu đã học xong"}</button>
     </div>}
 
-    {error && <p className={styles.error} role="alert">{error}</p>}
+    {error && <div className={styles.actions} role="alert">
+      <p className={styles.error}>{error}</p>
+      {isPublished && !lesson && <button type="button" onClick={() => setAttempt(value => value + 1)}>Thử lại</button>}
+    </div>}
 
     <nav className={styles.pager} aria-label="Chuyển bài">
       {previous ? <button type="button" onClick={() => onOpen(previous.id)}>Bài trước</button> : <span />}

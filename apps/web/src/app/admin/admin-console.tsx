@@ -232,6 +232,7 @@ export function AdminConsole({
             Tìm người dùng theo username hoặc mã tài khoản
           </label>
           <input
+            key={search}
             id="admin-user-search"
             name="q"
             type="search"

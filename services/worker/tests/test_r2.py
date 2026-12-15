@@ -54,3 +54,62 @@ def test_r2_client_signs_and_executes_head_put_get_delete():
 def test_r2_client_requires_https_endpoint():
     with pytest.raises(ValueError, match="HTTPS"):
         R2Client("http://insecure.example", "bucket", "k", "s")
+
+
+def test_backfill_figures_consumes_r2_quota():
+    from contextlib import contextmanager
+    import psycopg
+    from study_worker import backfill_figures
+
+    class FakePgConn(psycopg.Connection):
+        def __init__(self):
+            self.calls = []
+            self.in_tx = False
+
+        @contextmanager
+        def transaction(self):
+            self.in_tx = True
+            try:
+                yield
+            finally:
+                self.in_tx = False
+
+        def execute(self, sql, params=()):
+            self.calls.append((self.in_tx, sql, params))
+            return self
+
+    class FakeR2:
+        def __init__(self):
+            self.events = []
+
+        def stream_get(self, path):
+            self.events.append(("get", path))
+            return "stream"
+
+        def put_bytes(self, path, data, mime_type):
+            self.events.append(("put", path, len(data), mime_type))
+
+    conn = FakePgConn()
+    r2 = FakeR2()
+    stream = backfill_figures._open_stream(
+        {"storage_provider": "r2", "storage_path": "doc.pdf"},
+        r2,
+        httpx.Client(),
+        conn=conn,
+    )
+    provider = backfill_figures._upload_bytes(
+        "figures/doc/fig.png",
+        b"pngdata",
+        "image/png",
+        r2,
+        httpx.Client(),
+        conn=conn,
+    )
+
+    assert stream == "stream"
+    assert provider == "r2"
+    assert conn.calls == [
+        (True, "select app_private.consume_storage_op(%s, %s)", ("class_b", 1)),
+        (True, "select app_private.consume_storage_op(%s, %s)", ("class_a", 1)),
+    ]
+    assert r2.events == [("get", "doc.pdf"), ("put", "figures/doc/fig.png", 7, "image/png")]

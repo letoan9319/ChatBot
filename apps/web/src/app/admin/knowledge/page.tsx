@@ -53,6 +53,7 @@ export default async function KnowledgeAdminPage() {
             {permissions.isAdmin && (
               <Link className={styles.back} href="/admin">Bảng điều khiển quản trị</Link>
             )}
+            <Link className={styles.back} href="/admin/course">Soạn lộ trình học</Link>
           </nav>
           <ThemeToggle />
         </div>

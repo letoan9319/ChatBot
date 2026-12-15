@@ -15,16 +15,24 @@ from .r2 import R2Client
 LOG = logging.getLogger("study_worker.backfill_figures")
 
 
-def _open_stream(doc, r2: R2Client | None, storage: httpx.Client):
+def _consume_r2_op(conn, kind: str, count: int = 1) -> None:
+    if isinstance(conn, psycopg.Connection):
+        with conn.transaction():
+            conn.execute("select app_private.consume_storage_op(%s, %s)", (kind, count))
+
+
+def _open_stream(doc, r2: R2Client | None, storage: httpx.Client, conn=None):
     if doc.get("storage_provider") == "r2":
         if r2 is None:
             raise RuntimeError("Cloudflare R2 is required to read this document.")
+        _consume_r2_op(conn, "class_b", 1)
         return r2.stream_get(doc["storage_path"])
     return storage.stream("GET", f"/storage/v1/object/authenticated/documents/{doc['storage_path']}")
 
 
-def _upload_bytes(storage_path: str, data: bytes, mime_type: str, r2: R2Client | None, storage: httpx.Client) -> str:
+def _upload_bytes(storage_path: str, data: bytes, mime_type: str, r2: R2Client | None, storage: httpx.Client, conn=None) -> str:
     if r2 is not None:
+        _consume_r2_op(conn, "class_a", 1)
         r2.put_bytes(storage_path, data, mime_type)
         return "r2"
     response = storage.post(
@@ -109,7 +117,7 @@ def main(argv=None):
                     (doc["id"], doc["index_version"]),
                 ).fetchall()
                 chunk_fig_pages = pages_with_figure_refs(chunks)
-                with _open_stream(doc, r2, storage) as resp:
+                with _open_stream(doc, r2, storage, conn=conn) as resp:
                     resp.raise_for_status()
                     pdf_bytes = resp.read()
                 extracted = extract_pdf_figures(pdf_bytes, chunk_figure_pages=chunk_fig_pages)
@@ -140,7 +148,7 @@ def main(argv=None):
                         fig_id = str(uuid4())
                         ext = "jpg" if item["mime_type"] == "image/jpeg" else "png"
                         storage_path = f"figures/{doc['id']}/{fig_id}.{ext}"
-                        provider = _upload_bytes(storage_path, item["data"], item["mime_type"], r2, storage)
+                        provider = _upload_bytes(storage_path, item["data"], item["mime_type"], r2, storage, conn=conn)
                         rows.append((
                             fig_id, doc["id"], doc["user_id"], doc["index_version"],
                             item["page"], item["ordinal"], item["kind"], item["figure_label"],

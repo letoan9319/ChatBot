@@ -95,7 +95,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
           </div>
           <small>{documents.length >= 20 ? "Đã đạt giới hạn 20 tài liệu. Xóa bớt để tải thêm."
             : !online ? "AI đang tạm dừng. Bạn vẫn có thể mở tài liệu sẵn sàng."
-              : "PDF, DOCX · Tối đa 3 MB mỗi tệp"}</small>
+              : "PDF, DOCX · Tối đa 20 MB mỗi tệp"}</small>
         </div>}
       </div>
       <div className={styles.filters}>

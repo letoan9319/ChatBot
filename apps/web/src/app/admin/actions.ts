@@ -106,6 +106,7 @@ export async function setUserRoleAction(
 
   revalidatePath("/admin");
   revalidatePath("/admin/knowledge");
+  revalidatePath("/admin/course");
 
   const result = data as { username?: string | null; changed?: boolean } | null;
   const targetLabel = result?.username ? `tài khoản ${result.username}` : "tài khoản đã chọn";

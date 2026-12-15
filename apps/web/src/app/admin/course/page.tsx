@@ -25,6 +25,9 @@ export default async function CourseAdminPage() {
         <div className={styles.headerInner}>
           <nav className={styles.headerNav} aria-label="Điều hướng soạn lộ trình">
             <Link className={styles.back} href="/study">Về góc học tập</Link>
+            {permissions.isAdmin && (
+              <Link className={styles.back} href="/admin">Bảng điều khiển quản trị</Link>
+            )}
             <Link className={styles.back} href="/admin/knowledge">Quản lý tài liệu chung</Link>
           </nav>
           <ThemeToggle />

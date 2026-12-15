@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   rpc: vi.fn(),
+  serviceRpc: vi.fn(),
   from: vi.fn(),
   admin: vi.fn(),
   signFile: vi.fn(),
@@ -16,6 +17,9 @@ vi.mock("@/core/supabase-server", () => ({
     rpc: mocks.rpc,
     from: mocks.from,
     storage: { from: mocks.storageBucket },
+  }),
+  serviceClient: () => ({
+    rpc: mocks.serviceRpc,
   }),
   storageAdmin: mocks.admin,
 }));
@@ -662,22 +666,76 @@ describe("API authorization and asynchronous boundaries", () => {
         p_provider: "r2",
       });
 
-      mocks.rpc
-        .mockResolvedValueOnce({
-          data: {
-            storage_path: `authenticated-owner/${id}.pdf`,
-            storage_provider: "r2",
-            file_type: "pdf",
-            name: "giao-trinh.pdf",
-          },
-          error: null,
-        })
-        .mockResolvedValueOnce({ data: { class_b_ops: 1 }, error: null });
+      mocks.rpc.mockResolvedValueOnce({
+        data: {
+          storage_path: `authenticated-owner/${id}.pdf`,
+          storage_provider: "r2",
+          file_type: "pdf",
+          name: "giao-trinh.pdf",
+        },
+        error: null,
+      });
+      mocks.serviceRpc.mockResolvedValueOnce({ data: { class_b_ops: 1 }, error: null });
       const fileRes = await GET(request(`documents/${id}/file?page=3`));
       expect(fileRes.status).toBe(307);
       expect(fileRes.headers.get("location")).toContain("https://acct123.r2.cloudflarestorage.com/learnstep-documents/");
       expect(fileRes.headers.get("location")).toContain("#page=3");
-      expect(mocks.rpc).toHaveBeenLastCalledWith("app_consume_storage_op", { p_kind: "class_b", p_count: 1 });
+      expect(mocks.serviceRpc).toHaveBeenLastCalledWith("app_consume_storage_op", { p_kind: "class_b", p_count: 1 });
+
+      // Idempotent retry on a Supabase-stored doc must NOT mint an R2 URL even when R2 is configured.
+      mocks.rpc.mockResolvedValueOnce({
+        data: {
+          id,
+          storage_path: `authenticated-owner/${id}.pdf`,
+          storage_provider: "supabase",
+          file_type: "pdf",
+          size_bytes: 1024,
+          status: "uploading",
+          created_at: new Date().toISOString(),
+        },
+        error: null,
+      });
+      const createSignedUploadUrl = vi.fn().mockResolvedValue({
+        data: { path: `authenticated-owner/${id}.pdf`, token: "sb-token" },
+        error: null,
+      });
+      mocks.admin.mockReturnValue({ createSignedUploadUrl });
+      const sbRetryRes = await POST(
+        request("documents/upload-intent", {
+          name: "giao-trinh.pdf",
+          size: 1024,
+          subject: "calculus",
+          key: id,
+        }),
+      );
+      expect(sbRetryRes.status).toBe(201);
+      expect(createSignedUploadUrl).toHaveBeenCalledWith(`authenticated-owner/${id}.pdf`, { upsert: false });
+
+      // Unparseable created_at must be treated as expired (409), never bypassing the 1-hour bound.
+      mocks.rpc.mockResolvedValueOnce({
+        data: {
+          id,
+          storage_path: `authenticated-owner/${id}.pdf`,
+          storage_provider: "r2",
+          file_type: "pdf",
+          size_bytes: 1024,
+          status: "uploading",
+          created_at: "not-a-date",
+        },
+        error: null,
+      });
+      expect(
+        (
+          await POST(
+            request("documents/upload-intent", {
+              name: "giao-trinh.pdf",
+              size: 1024,
+              subject: "calculus",
+              key: id,
+            }),
+          )
+        ).status,
+      ).toBe(409);
 
       mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "STORAGE_QUOTA_REACHED" } });
       expect(
@@ -748,5 +806,20 @@ describe("API authorization and asynchronous boundaries", () => {
     });
     const notFoundRes = await GET(request(`documents/${id}/figures/${figureId}`));
     expect(notFoundRes.status).toBe(404);
+  });
+
+  it("allows study card batches above 16 KB instead of failing with 413", async () => {
+    const cards = Array.from({ length: 25 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+      front: `Câu hỏi ${idx + 1}`,
+      back: "Đáp án chi tiết ".repeat(45).trim(),
+    }));
+    expect(Buffer.byteLength(JSON.stringify({ plan: id, cards }))).toBeGreaterThan(16_000);
+    mocks.rpc.mockResolvedValueOnce({ data: cards.length, error: null });
+
+    const res = await POST(request("cards", { plan: id, cards }));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ added: cards.length });
+    expect(mocks.rpc).toHaveBeenCalledWith("app_add_cards", { p_plan: id, p_cards: cards });
   });
 });

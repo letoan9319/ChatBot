@@ -65,14 +65,14 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
     <header className={styles.topbar} ref={header}>
       <div className={styles.pageHeading}><h1 id="study-workspace-heading" tabIndex={-1}>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>
       <div className={styles.toolbarActions}>
-        <button className={styles.statusButton} id="toolbar-status"
+        <button type="button" className={styles.statusButton} id="toolbar-status"
           aria-label={`Trạng thái trợ giảng: ${status}`} aria-expanded={panel === "status"}
           aria-controls="toolbar-status-panel" onClick={() => toggle("status")}>
           <span className={styles.statusDot} data-online={online && !loading} aria-hidden="true" />
           <span className={styles.statusLabel}>{status}</span>
           <span className={styles.statusShort} aria-hidden="true">AI</span>
         </button>
-        {showStreak && <button className={styles.streakButton} id="toolbar-streak"
+        {showStreak && <button type="button" className={styles.streakButton} id="toolbar-streak"
           aria-label={streak && !streakError ? `Chuỗi ${streak.current} ngày học, xem chi tiết` : "Xem chuỗi ngày học"}
           aria-expanded={panel === "streak"} aria-controls="toolbar-streak-panel"
           onClick={() => toggle("streak")}>
@@ -87,7 +87,7 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
             onOpenGuide(event.currentTarget);
           }}>Hướng dẫn</button>
         <ThemeToggle />
-        <button className={styles.accountButton} id="toolbar-account"
+        <button type="button" className={styles.accountButton} id="toolbar-account"
           aria-label={`Tài khoản ${username}`} aria-expanded={panel === "account"}
           aria-controls="toolbar-account-panel" onClick={() => toggle("account")}>
           <PixelAvatar className={styles.avatar} avatar={avatar} username={username} />

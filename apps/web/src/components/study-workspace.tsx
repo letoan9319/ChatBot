@@ -57,7 +57,7 @@ async function api<T>(url: string, method = "GET", data?: unknown): Promise<T> {
   } catch {
     response = await fetch(`/api/${url}`, options);
   }
-  const result = await response.json();
+  const result = await response.json().catch(() => ({}));
   if (!response.ok)
     throw new Error(result.error || "Không thể kết nối. Vui lòng thử lại.");
   return result;
@@ -241,7 +241,11 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     if (!temporary || !conversationId) return;
     const discardOnClose = (event: PageTransitionEvent) => {
       if (!event.persisted) {
-        void fetch(`/api/conversations/${conversationId}`, { method: "DELETE", keepalive: true }).catch(() => {});
+        void fetch(`/api/conversations/${conversationId}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          keepalive: true,
+        }).catch(() => {});
       }
     };
     window.addEventListener("pagehide", discardOnClose);
@@ -411,7 +415,9 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     while (isCurrent() && Date.now() < deadline) {
       const doc = await api<StudyDocument>(`documents/${id}`);
       if (doc.status === "ready") return id;
-      if (doc.status === "failed" || doc.status === "deleting") {
+      if (doc.status === "failed" || doc.status === "deleting" || doc.status === "deleted") {
+        image.documentId = undefined;
+        image.key = crypto.randomUUID();
         throw new Error(doc.error || "Worker không đọc được ảnh. Hãy kiểm tra cấu hình OCR hoặc thử ảnh rõ hơn.");
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 1500));
@@ -425,7 +431,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       file.size > MAX_FILE_SIZE ||
       !/\.(pdf|docx)$/i.test(file.name)
     ) {
-      setNotice("Chọn PDF hoặc DOCX, dung lượng tối đa 3 MB.");
+      setNotice("Chọn PDF hoặc DOCX, dung lượng tối đa 20 MB.");
       return;
     }
     setUploading(true);
@@ -1082,8 +1088,10 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               ].map(([label, text]) => (
                 <button type="button" key={label} onClick={() => {
                   setQuestion(text);
-                  questionInput.current?.focus();
-                  questionInput.current?.setSelectionRange(text.length, text.length);
+                  requestAnimationFrame(() => {
+                    questionInput.current?.focus();
+                    questionInput.current?.setSelectionRange(text.length, text.length);
+                  });
                 }}>{label}</button>
               ))}
             </div>}
