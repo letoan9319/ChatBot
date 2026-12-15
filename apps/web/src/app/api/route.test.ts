@@ -114,6 +114,15 @@ describe("API authorization and asynchronous boundaries", () => {
     expect(mocks.rpc).toHaveBeenLastCalledWith("app_get_document", { p_id: id, p_chunk: id });
     expect(mocks.admin).not.toHaveBeenCalled();
   });
+  it("allows only administrators to request OCR even on their own files", async () => {
+    for (const role of ["content_manager", "learner", "admin"]) {
+      mocks.from.mockReturnValue({ select: () => ({ eq: async () => ({ data: [{ role }], error: null }) }) });
+      mocks.rpc.mockResolvedValue({ data: { text: "OCR" }, error: null });
+      const response = await GET(request(`documents/${id}/ocr`));
+      expect(response.status).toBe(role === "admin" ? 200 : 403);
+      if (role !== "admin") expect(mocks.rpc).not.toHaveBeenCalled();
+    }
+  });
   it("signs only authorized original files through storage RLS, with a short private redirect", async () => {
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     mocks.rpc.mockResolvedValue({ data: { storage_path: "authorized/file.pdf", file_type: "pdf", name: "book.pdf" }, error: null });
@@ -133,6 +142,9 @@ describe("API authorization and asynchronous boundaries", () => {
     expect(imageFile.status).toBe(307);
     expect(imageFile.headers.get("location")).toBe("https://example.supabase.co/storage/signed/file");
     expect(mocks.signFile).toHaveBeenLastCalledWith("authorized/question.png", 120, undefined);
+    mocks.rpc.mockResolvedValue({ data: { storage_path: "book.pdf", file_type: "pdf", page_count: 515 }, error: null });
+    expect((await GET(request(`documents/${id}/file?page=515`))).headers.get("location")).toContain("#page=515");
+    expect((await GET(request(`documents/${id}/file?page=516`))).status).toBe(400);
     expect(mocks.admin).not.toHaveBeenCalled();
   });
   it("never signs denied files and rejects invalid repository identifiers or missing migrations", async () => {
@@ -154,10 +166,12 @@ describe("API authorization and asynchronous boundaries", () => {
     mocks.from.mockImplementation((table) => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({
       data: table === "message_sources" ? source : { content: "Authorized shared source" }, error: null,
     }) }) }) }));
-    mocks.rpc.mockResolvedValue({ data: { status: "ready", file_type: "pdf", scope: "knowledge" }, error: null });
+    mocks.rpc.mockResolvedValue({ data: { id, name: "Tap1.pdf", status: "ready", file_type: "pdf",
+      requested_chunk_available: true, can_view_ocr: false, excerpt: { page: 340, content: "private" } }, error: null });
     const response = await GET(request(`sources/${id}`));
-    expect(await response.json()).toEqual({ ...source, available: true, content: "Authorized shared source", url: `/api/documents/${id}/file?page=23` });
-    expect(mocks.rpc).toHaveBeenCalledWith("app_get_document", { p_id: id, p_chunk: null });
+    expect(await response.json()).toEqual({ ...source, document_name: "Tap1.pdf", page: 340,
+      available: true, url: `/api/documents/${id}/file?page=340` });
+    expect(mocks.rpc).toHaveBeenCalledWith("app_get_document", { p_id: id, p_chunk: id });
     mocks.rpc.mockResolvedValue({ data: null, error: { message: "NOT_FOUND" } });
     expect(await (await GET(request(`sources/${id}`))).json()).toEqual({ ...source, available: false });
     expect(mocks.signFile).not.toHaveBeenCalled();

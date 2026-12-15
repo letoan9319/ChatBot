@@ -68,8 +68,8 @@ export function CoursePath({ onAsk }: { onAsk: (subject: Subject, lessonId: stri
   }
   return <section className={styles.subjects} aria-labelledby="course-subjects-heading">
     <header className={styles.intro}>
-      <h2 id="course-subjects-heading">Chọn môn để bắt đầu</h2>
-      <p>Học lần lượt từ chương 1. Mỗi bài có bài giảng, ví dụ và bài kiểm tra ngắn; đạt {PASS_SCORE}% để mở bài tiếp theo.</p>
+      <h2 id="course-subjects-heading">Lộ trình môn học</h2>
+      <p>Chọn một môn và học từng bài. Đạt ít nhất {PASS_SCORE}% số điểm để mở bài tiếp theo.</p>
     </header>
     <div className={styles.subjectGrid}>
       {subjectIds.map(id => {
@@ -77,13 +77,23 @@ export function CoursePath({ onAsk }: { onAsk: (subject: Subject, lessonId: stri
         const { done, total } = courseProgress(id, overview.progress);
         const next = nextLesson(id, overview.progress);
         const position = next ? findLesson(next.id) : null;
-        return <button type="button" key={id} className={styles.subjectCard} onClick={() => setSubject(id)}>
-          <strong>{subjects[id]}</strong>
-          <span>{course[id].length} chương · {total} bài</span>
-          <progress value={done} max={total} aria-label={`Đã xong ${done}/${total} bài`} />
-          <span className={styles.meta}>{done === total ? "Đã hoàn thành môn học"
-            : done ? `Học tiếp: bài ${position?.number} ${next?.title}` : "Bắt đầu từ chương 1"}</span>
-        </button>;
+        return <article key={id} className={styles.subjectCard}>
+          <div className={styles.subjectTitle}>
+            <h3>{subjects[id]}</h3>
+            <span className={styles.meta}>{next ? `Bài ${position?.number} · ${next.title}` : "Đã hoàn thành môn học"}</span>
+          </div>
+          <div className={styles.subjectProgress}>
+            <span className={styles.meta}>{done}/{total} bài</span>
+            <progress value={done} max={total} aria-label={`${subjects[id]} · Đã xong ${done}/${total} bài`} />
+          </div>
+          <div className={styles.subjectActions}>
+            <button type="button" onClick={() => setSubject(id)}
+              aria-label={`Xem ${course[id].length} chương môn ${subjects[id]}`}>Xem {course[id].length} chương</button>
+            {next && <button type="button" className={styles.primary} onClick={() => { setSubject(id); setLessonId(next.id); }}>
+              {done ? "Học tiếp" : "Bắt đầu"}<span className="sr-only"> {subjects[id]}</span>
+            </button>}
+          </div>
+        </article>;
       })}
     </div>
   </section>;
@@ -114,7 +124,7 @@ function SubjectPath({ subject, overview, onBack, onOpen }: {
         const hasCurrent = chapter.lessons.some(lesson => states.get(lesson.id) === "current");
         const locked = chapter.lessons.every(lesson => states.get(lesson.id) === "locked");
         return <li key={chapter.id} className={styles.chapter} data-locked={locked || undefined}>
-          <details open={hasCurrent}>
+          <details name="course-chapter" open={hasCurrent}>
             <summary>
               <span className={styles.chapterNumber}>Chương {chapter.number}</span>
               <strong>{chapter.title}</strong>
@@ -128,7 +138,7 @@ function SubjectPath({ subject, overview, onBack, onOpen }: {
                   <button type="button" disabled={state === "locked"} onClick={() => onOpen(lesson.id)} data-state={state}>
                     <span className={styles.lessonNumber}>{chapter.number}.{index + 1}</span>
                     <span className={styles.lessonTitle}>{lesson.title}</span>
-                    {!published.has(lesson.id) && <span className={styles.meta}>Học cùng trợ giảng</span>}
+                    {state !== "locked" && !published.has(lesson.id) && <span className={styles.meta}>Học cùng trợ giảng</span>}
                     <span className={styles.badge} data-state={state}>{stateLabels[state]}</span>
                   </button>
                 </li>;
@@ -225,7 +235,10 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
     {loading && <p className={styles.meta} role="status">Đang tải bài giảng…</p>}
     {lesson && <section className={styles.body} aria-label="Bài giảng">
       <Markdown content={lesson.body} chatMath sources={sources}
-        onOpenSource={source => window.open(`/study/documents/${source.document_id}${source.chunk_id ? `?chunk=${source.chunk_id}` : ""}`, "_blank", "noopener")} />
+        onOpenSource={source => {
+          const target = source.chunk_id ? `?chunk=${source.chunk_id}` : source.page ? `?page=${source.page}` : "";
+          window.open(`/study/documents/${source.document_id}${target}`, "_blank", "noopener");
+        }} />
     </section>}
     {!loading && !lesson && !isPublished && <section className={styles.notice}>
       <strong>Bài giảng chính thức đang được biên soạn</strong>

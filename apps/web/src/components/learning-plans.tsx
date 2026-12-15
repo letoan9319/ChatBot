@@ -27,12 +27,12 @@ export type PlanDocument = {
   scope?: "personal" | "knowledge";
 };
 
-const wizardSteps = ["Môn và chủ đề", "Mục tiêu và nhịp học", "Tài liệu nguồn"] as const;
+const wizardSteps = ["Chủ đề", "Mục tiêu", "Tài liệu"] as const;
 const selfTabs: { id: SelfStudyTab; label: string }[] = [
-  { id: "overview", label: "Tài liệu & Mục tiêu" },
+  { id: "overview", label: "Tổng quan" },
   { id: "cards", label: "Thẻ ghi nhớ" },
   { id: "practice", label: "Luyện tập" },
-  { id: "notes", label: "Ghi chú & Tóm tắt" },
+  { id: "notes", label: "Ghi chú" },
 ];
 
 export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0, onCardsChanged, initialMode = "guided" }: {
@@ -71,7 +71,8 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
   const today = localDate();
   const savedPlan = draft ? plans.find(plan => plan.id === draft.id) ?? null : null;
   const savedContent = draft ? (savedPlan?.content ?? emptyPlanContent) : null;
-  const dirty = Boolean(draft && (JSON.stringify(draft.content) !== JSON.stringify(savedContent) || note || source || noteDocId));
+  const changed = Boolean(draft && JSON.stringify(draft.content) !== JSON.stringify(savedContent));
+  const dirty = Boolean(draft && (changed || note || source || noteDocId));
 
   useEffect(() => {
     if (mode !== "self") return;
@@ -148,7 +149,7 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
     setNoteDocId("");
     setSource("");
     setSourceQuery("");
-    setSameSubjectOnly(false);
+    setSameSubjectOnly(true);
     setSummaryPreview(false);
     setMessage("");
   }
@@ -177,11 +178,13 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
     if (!draft || busy || payloadBytes > MAX_JSON_BYTES) return;
     if (draft.mode === "self" && !isValidChapterTopic(draft.content.subject, draft.content.topic)) {
       setActiveTab("overview");
+      document.getElementById("plan-goal")?.setAttribute("open", "");
       setMessage("Hãy chọn một chương đề xuất của môn học trước khi lưu.");
       return;
     }
     if (!draft.content.topic.trim() || !draft.content.goal.trim()) {
       setActiveTab("overview");
+      document.getElementById("plan-goal")?.setAttribute("open", "");
       setMessage("Hãy nhập chủ đề và mục tiêu trước khi lưu kế hoạch.");
       return;
     }
@@ -194,7 +197,7 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
       if (!response.ok) throw new Error(result.error || "Không lưu được kế hoạch.");
       setDraft(result);
       setPlans(previous => [result, ...previous.filter(plan => plan.id !== result.id)]);
-      setMessage(step === null ? "Đã lưu kế hoạch." : "Đã tạo kế hoạch. Bắt đầu học thôi.");
+      setMessage(step === null ? "Đã lưu kế hoạch." : "");
       setStep(null);
     } catch (error) {
       setMessage((error as Error).message);
@@ -379,25 +382,8 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
       {Object.entries(subjects).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>
     {mode === "self" ? (
-      step !== null ? <div className={styles.chapterPicker}>
-        <span className={styles.fieldLabel}>Chủ đề (chọn một chương đề xuất)</span>
-        <div className={styles.chapterGrid} role="group" aria-label={`Danh sách chương môn ${subjects[content.subject]}`}>
-          {chapterOptions.map(chapter => <button type="button" key={chapter.id} className={styles.chapterOption}
-            aria-pressed={content.topic === chapter.topic}
-            onClick={() => edit("topic", chapter.topic)}>
-            <span className={styles.chapterTag}>Chương {chapter.number}</span>
-            <strong>{chapter.title}</strong>
-            <span className={styles.chapterDesc}>{chapter.summary}</span>
-          </button>)}
-        </div>
-        {selectedChapter && <div className={styles.chapterDetail}>
-          <strong>Nội dung trong {selectedChapter.topic}</strong>
-          <ul>{selectedChapter.lessons.map((item, index) => <li key={item.id}>
-            {selectedChapter.number}.{index + 1} {item.title}
-          </li>)}</ul>
-        </div>}
-      </div> : <div className={styles.chapterPicker}>
-        <label>Chủ đề (chương đề xuất)
+      <div className={styles.chapterPicker}>
+        <label>Chương muốn học
           <select required value={selectedChapter ? selectedChapter.topic : ""}
             onChange={event => edit("topic", event.target.value)}>
             {!selectedChapter && <option value="" disabled>Chọn một chương môn {subjects[content.subject]}...</option>}
@@ -407,12 +393,13 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
         {!selectedChapter && content.topic.trim() && (
           <p className={styles.meta}>Chủ đề cũ "{content.topic}" không nằm trong danh sách chương chuẩn. Hãy chọn một chương đề xuất ở trên.</p>
         )}
-        {selectedChapter && <div className={styles.chapterDetail}>
+        {selectedChapter && <details className={styles.chapterDetail}>
+          <summary>Xem {selectedChapter.lessons.length} bài trong chương</summary>
           <p className={styles.meta}>{selectedChapter.summary}</p>
           <ul>{selectedChapter.lessons.map((item, index) => <li key={item.id}>
             {selectedChapter.number}.{index + 1} {item.title}
           </li>)}</ul>
-        </div>}
+        </details>}
       </div>
     ) : (
       <label>Chủ đề <input required maxLength={120} value={content.topic} onChange={event => edit("topic", event.target.value)} /></label>
@@ -429,14 +416,9 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
   );
 
   return <section className={styles.plans} aria-label="Kế hoạch học tập">
-    <div className={styles.scene} aria-hidden="true" />
     <nav className={styles.modes} aria-label="Phương thức học">
-      <button disabled={busy} aria-pressed={mode === "guided"} onClick={() => update("guided")}>
-        <strong>Học theo tiến trình</strong><span>Chọn môn, học lần lượt từng chương với bài giảng và bài kiểm tra cuối bài.</span>
-      </button>
-      <button disabled={busy} aria-pressed={mode === "self"} onClick={() => update("self")}>
-        <strong>Tự học</strong><span>Chọn chủ đề, ghi chú và tạo thẻ để ôn theo nhịp của bạn.</span>
-      </button>
+      <button disabled={busy} aria-pressed={mode === "guided"} onClick={() => update("guided")}>Học theo tiến trình</button>
+      <button disabled={busy} aria-pressed={mode === "self"} onClick={() => update("self")}>Tự học</button>
     </nav>
     {mode === "guided" && !legacy && <>
       <CoursePath onAsk={onAskLesson} />
@@ -451,18 +433,23 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
       <p>{loadError || "Đang tải kế hoạch học tập…"}</p>
       {loadError && <button onClick={() => { setLoadError(""); setReload(value => value + 1); }}>Thử lại</button>}
     </div>}
-    {mode === "self" && dueTotal > 0 && <section className={styles.dueBanner} aria-labelledby="due-heading">
+    {mode === "self" && !draft && dueTotal > 0 && <section className={styles.dueBanner} aria-labelledby="due-heading">
       <div>
         <h2 id="due-heading">Ôn hôm nay</h2>
-        <p>{dueTotal} thẻ đến hạn ở {duePlans} kế hoạch. Ôn đúng hạn giúp bạn nhớ lâu hơn.</p>
+        <p>{dueTotal} thẻ đến hạn trong {duePlans} kế hoạch.</p>
       </div>
       <button type="button" className={styles.primary} disabled={busy} onClick={reviewAllDue}>Ôn {dueTotal} thẻ</button>
     </section>}
     {reviewing && <CardReview cards={reviewing.cards} title={reviewing.title} onClose={finishReview} />}
     {(mode === "self" || legacy) && ready && <div className={styles.workspace}>
-      <section className={styles.saved} aria-labelledby="saved-plans-heading">
-        <h2 id="saved-plans-heading">Kế hoạch của bạn</h2>
-        <button className={styles.primary} disabled={busy} onClick={() => createPlan()}>Tạo kế hoạch</button>
+      {!draft && <section className={styles.saved} aria-labelledby="saved-plans-heading">
+        <header className={styles.planIntro}>
+          <div>
+            <h2 id="saved-plans-heading">{allModePlans.length ? "Kế hoạch của bạn" : "Tạo kế hoạch đầu tiên"}</h2>
+            <p>{allModePlans.length ? "Các kế hoạch được xếp theo ngày ôn." : "Chọn một chương, đặt mục tiêu và ôn theo nhịp của bạn."}</p>
+            <button className={styles.primary} disabled={busy} onClick={() => createPlan()}>Tạo kế hoạch</button>
+          </div>
+        </header>
         {allModePlans.length > 3 && <label className={styles.planFilter}>
           <span className="sr-only">Tìm kế hoạch</span>
           <input type="search" value={planQuery} placeholder="Tìm kế hoạch..."
@@ -473,30 +460,29 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
           const counts = cardCounts.get(plan.id);
           const planned = planProgress(plan.mode, plan.content, plan.mode === "self" ? counts?.total ?? 0 : undefined);
           return <li key={plan.id}><button className={styles.card} disabled={busy}
-            aria-current={draft?.id === plan.id ? "true" : undefined} onClick={() => select(plan)}>
-            <strong>{plan.content.topic}</strong>
-            <span>{subjects[plan.content.subject]} · {planned.label}</span>
-            <progress value={planned.done} max={planned.total} aria-label={`Tiến độ ${planned.label}`} />
-            <span className={styles.review} data-tone={status.tone}>{status.label}</span>
-            {counts && <span className={styles.review} data-tone={counts.due ? "today" : "upcoming"}>
-              {counts.due ? `${counts.due} thẻ đến hạn` : `${counts.learned}/${counts.total} thẻ đã thuộc`}
-            </span>}
+            onClick={() => select(plan)}>
+            <span className={styles.savedTopic}><strong>{plan.content.topic}</strong>{subjects[plan.content.subject]}</span>
+            <span className={styles.savedProgress}>{planned.label}
+              <progress value={planned.done} max={planned.total} aria-label={`Tiến độ ${planned.label}`} />
+            </span>
+            {counts?.due ? <span className={styles.review} data-tone="today">{counts.due} thẻ đến hạn</span>
+              : <span className={styles.review} data-tone={status.tone}>{status.label}</span>}
           </button></li>;
         })}</ul>}
         {allModePlans.length > 0 && visiblePlans.length === 0 && <p className={styles.meta}>Không tìm thấy kế hoạch phù hợp.</p>}
-      </section>
+      </section>}
       <div className={styles.detail}>
         {message && <p className={styles.message} role="status">{message}</p>}
-        {!draft && <section className={styles.state}>
-          <h2>{allModePlans.length ? "Chọn kế hoạch để tiếp tục" : "Bắt đầu kế hoạch đầu tiên"}</h2>
-          <p>{allModePlans.length ? "Mở một kế hoạch đã lưu để xem mục tiêu, tài liệu và tiến độ, hoặc bắt đầu nhanh từ mẫu." : "Chọn một mẫu để điền sẵn mục tiêu và nhịp học, hoặc tự tạo từ đầu."}</p>
-          <h3 className={styles.subheading}>Bắt đầu nhanh</h3>
+        {!draft && <details className={styles.fold} open={allModePlans.length === 0}>
+          <summary>Bắt đầu từ mẫu</summary>
           <div className={styles.templates}>
             {planTemplates.map(template => <button type="button" key={template.id} disabled={busy} onClick={() => createPlan(template)}>
               <strong>{template.title}</strong><span>{template.description}</span><span className={styles.meta}>{template.schedule}</span>
             </button>)}
           </div>
-        </section>}
+        </details>}
+        {draft && step === null && <button type="button" className={styles.back} disabled={busy}
+          onClick={() => select(null)}>Về danh sách kế hoạch</button>}
         {draft && content && step !== null && <form className={styles.wizard} onSubmit={event => {
           if (step < wizardSteps.length - 1) { event.preventDefault(); if (stepValid[step]) setStep(step + 1); return; }
           void save(event);
@@ -510,7 +496,7 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
             {step === 0 && subjectFields}
             {step === 1 && scheduleFields}
             {step === 2 && <>
-              <p className={styles.meta}>Chọn tối đa 5 tài liệu để trợ giảng trả lời theo đúng nội dung. Có thể bỏ qua và thêm sau.</p>
+              <p className={styles.meta}>Có thể bỏ qua và thêm tài liệu sau.</p>
               {sourcePicker}
             </>}
           </fieldset>
@@ -524,7 +510,7 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
           </div>
         </form>}
 
-        {draft && content && step === null && mode === "self" && <div className={styles.planShell}>
+        {draft && content && step === null && mode === "self" && <div className={styles.planShell} key={draft.id}>
           <header className={styles.planHeader}>
             <div className={styles.planHeaderMain}>
               <div className={styles.planTitleRow}>
@@ -545,23 +531,16 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
                 onClick={() => onAsk(content.documents, content.topic, content.subject)}>
                 Hỏi trợ giảng
               </button>
-              <button type="button" className={styles.primary} disabled={busy || payloadBytes > MAX_JSON_BYTES || !dirty}
-                onClick={savePlan}>
-                {busy ? "Đang lưu…" : dirty ? "Lưu thay đổi" : "Đã lưu"}
-              </button>
-              {draft.revision !== null && <button type="button" className={styles.dangerInline} disabled={busy} onClick={remove}>
-                Xóa
-              </button>}
             </div>
           </header>
 
           {dirty && <div className={styles.unsavedBar} role="status">
-            <span>{note.trim() ? "Bạn có ghi chú đang soạn chưa bấm Thêm ghi chú, cùng thay đổi kế hoạch chưa lưu." : "Kế hoạch có thay đổi chưa lưu."}</span>
+            <span>{note.trim() ? "Bấm Thêm ghi chú để đưa nội dung đang soạn vào kế hoạch." : "Kế hoạch có thay đổi chưa lưu."}</span>
             <div className={styles.unsavedActions}>
               {savedPlan && <button type="button" disabled={busy} onClick={revertChanges}>Hoàn tác</button>}
-              <button type="button" className={styles.primary} disabled={busy || payloadBytes > MAX_JSON_BYTES} onClick={savePlan}>
-                {busy ? "Đang lưu…" : "Lưu ngay"}
-              </button>
+              {changed && <button type="button" className={styles.primary} disabled={busy || payloadBytes > MAX_JSON_BYTES} onClick={savePlan}>
+                {busy ? "Đang lưu…" : "Lưu thay đổi"}
+              </button>}
             </div>
           </div>}
 
@@ -585,51 +564,58 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
 
           <div id="self-panel-overview" role="tabpanel" aria-labelledby="self-tab-overview" hidden={activeTab !== "overview"}
             className={styles.tabPanel}>
-            <section className={styles.checklistCard} aria-label="Tiến độ các bước tự học">
-              <div className={styles.checklistHeader}>
-                <strong>Các bước tự học</strong>
-                <span className={styles.meta}>Bấm vào một bước để chuyển nhanh tới mục tương ứng.</span>
-              </div>
+            <details className={styles.fold}>
+              <summary>Các bước tự học<span>{checklist.every(item => item.done)
+                ? "Đã hoàn thành tất cả các bước" : "Tiếp theo · " + checklist.find(item => !item.done)?.label}</span></summary>
               <ul className={styles.checklist}>
                 {checklist.map(item => <li key={item.id}>
                   <button type="button" className={styles.stepButton} data-done={item.done || undefined}
-                    onClick={() => switchTab(item.tab)}>
+                    onClick={() => {
+                      switchTab(item.tab);
+                      if (item.tab === "overview") {
+                        const section = document.getElementById("plan-" + item.id);
+                        if (section instanceof HTMLDetailsElement) {
+                          section.open = true;
+                          section.querySelector("summary")?.focus();
+                        }
+                      }
+                    }}>
                     <span className={styles.stepState}>{item.done ? "Xong" : "Chưa"}</span>
                     <span>{item.label}</span>
                   </button>
                 </li>)}
               </ul>
-            </section>
+            </details>
 
             <form className={styles.tabForm} onSubmit={save}>
-              <fieldset disabled={busy}>
-                <legend>Mục tiêu và lịch học</legend>
-                {subjectFields}
-                {scheduleFields}
-              </fieldset>
-              <fieldset disabled={busy}>
-                <legend>Tài liệu nguồn</legend>
-                {sourcePicker}
-                <div className={styles.actions}>
-                  <button type="button" onClick={() => onAsk(content.documents, content.topic, content.subject)}>
-                    {content.documents.length ? "Hỏi trợ giảng theo tài liệu đã chọn" : `Hỏi trợ giảng theo kho chung môn ${subjects[content.subject]}`}
-                  </button>
-                </div>
-              </fieldset>
-              <fieldset disabled={busy}>
-                <legend>Đánh giá và điều chỉnh</legend>
-                <label>Mức đạt mục tiêu và nội dung cần ôn
-                  <textarea maxLength={400} value={content.assessment}
-                    placeholder="Ghi lại phần đã nắm vững và phần cần tập trung ôn trong lần tới..."
-                    onChange={event => edit("assessment", event.target.value)} />
-                </label>
-              </fieldset>
-              <div className={styles.actions}>
-                <button className={styles.primary} disabled={busy || payloadBytes > MAX_JSON_BYTES} type="submit">
-                  {busy ? "Đang lưu…" : "Lưu kế hoạch"}
-                </button>
-                {draft.revision !== null && <button type="button" className={styles.danger} disabled={busy} onClick={remove}>Xóa kế hoạch</button>}
-              </div>
+              <details id="plan-goal" className={styles.fold}>
+                <summary>Mục tiêu và lịch học<span>{content.goal || "Chưa đặt mục tiêu"}</span></summary>
+                <fieldset disabled={busy}>
+                  <legend className="sr-only">Mục tiêu và lịch học</legend>
+                  {subjectFields}
+                  {scheduleFields}
+                  {draft.revision !== null && <button type="button" className={styles.danger} disabled={busy} onClick={remove}>Xóa kế hoạch</button>}
+                </fieldset>
+              </details>
+              <details id="plan-documents" className={styles.fold}>
+                <summary>Tài liệu nguồn<span>{content.documents.length
+                  ? content.documents.map(id => docById.get(id)?.name ?? "Tài liệu không còn khả dụng").join(", ")
+                  : `Tự động tìm trong kho chung môn ${subjects[content.subject]}`}</span></summary>
+                <fieldset disabled={busy}>
+                  <legend className="sr-only">Tài liệu nguồn</legend>
+                  {sourcePicker}
+                </fieldset>
+              </details>
+              <details id="plan-assessment" className={styles.fold}>
+                <summary>Tự đánh giá<span>{content.assessment || "Ghi lại những phần cần ôn"}</span></summary>
+                <fieldset disabled={busy}>
+                  <legend className="sr-only">Tự đánh giá</legend>
+                  <label>Nội dung đã nắm vững và phần cần ôn
+                    <textarea maxLength={400} value={content.assessment}
+                      onChange={event => edit("assessment", event.target.value)} />
+                  </label>
+                </fieldset>
+              </details>
             </form>
           </div>
 
@@ -713,11 +699,6 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
                 </label>}
               </fieldset>
 
-              <div className={styles.actions}>
-                <button className={styles.primary} disabled={busy || payloadBytes > MAX_JSON_BYTES} type="submit">
-                  {busy ? "Đang lưu…" : "Lưu kế hoạch"}
-                </button>
-              </div>
             </form>
           </div>
         </div>}

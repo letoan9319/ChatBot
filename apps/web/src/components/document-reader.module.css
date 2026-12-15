@@ -2,13 +2,12 @@
 .reader > header { display: flex; align-items: center; justify-content: space-between; padding: 18px clamp(20px, 5vw, 64px); border-bottom: 1px solid var(--line); background: var(--surface); }
 .inner { max-width: 1000px; margin: 0 auto; padding: 24px 20px 64px; }
 .back { display: inline-flex; align-items: center; min-height: 38px; margin-bottom: 16px; color: var(--primary-edge); font-size: 13px; font-weight: 700; }
-.document, .source, .state { margin-bottom: 20px; padding: clamp(20px, 4vw, 36px); border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.document, .state { margin-bottom: 20px; padding: clamp(20px, 4vw, 36px); border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .tags { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--primary-edge); font-weight: 700; }
 .document h1, .state h1 { margin: 20px 0 12px; overflow-wrap: anywhere; font-size: clamp(22px, 3vw, 32px); line-height: 1.4; }
-.document p, .source > p, .state p { font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
-.document .metadata, .source .location { color: var(--muted); font-size: 12px; }
+.document p, .state p { font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.document .metadata { color: var(--muted); font-size: 12px; }
 .openFile, .state button { display: inline-flex; align-items: center; min-height: 38px; margin-top: 12px; padding: 8px 14px; border: 1px solid var(--primary-edge); border-radius: 10px; background: var(--primary-soft); color: var(--primary-edge); font-size: 13px; font-weight: 700; }
-.source h2 { margin: 0 0 12px; font-size: 18px; }
 .excerpt { padding: 12px 0 4px 18px; border-left: 3px solid var(--primary); overflow-wrap: anywhere; }
 .excerpt :global(.markdown) { font-size: 15px; line-height: 1.9; }
 
@@ -18,13 +17,6 @@
 .ocrContent { max-height: 75vh; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); overflow: auto; overflow-wrap: anywhere; }
 .ocrContent :global(.markdown) { font-size: 15px; line-height: 1.9; }
 
-.volume { display: flex; align-items: end; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 16px; }
-.volume label { display: grid; gap: 6px; font-size: 13px; }
-.volume select, .volume input, .volume button, .volumeLinks a { min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: inherit; font-size: 14px; }
-.volumeLinks, .volume form { display: flex; gap: 8px; flex-wrap: wrap; }
-.volume input { width: 110px; }
-.volumeLinks a, .volume button { color: var(--primary-edge); font-weight: 700; }
-.volume p { flex-basis: 100%; }
 .pdf { display: block; width: 100%; min-height: min(72vh, 900px); margin-bottom: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .imageFrame { margin: 0 0 20px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); text-align: center; }
 .imagePreview { display: block; max-width: 100%; max-height: min(72vh, 900px); margin: 0 auto; border-radius: 10px; object-fit: contain; }

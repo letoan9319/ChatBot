@@ -155,9 +155,6 @@
 .actions .openFile { background: var(--surface); border-color: var(--line-strong); }
 .actions .delete { color: var(--danger-ink); }
 
-.partPicker { padding: 0 8px 4px 52px; }
-.partPicker > summary { width: fit-content; padding: 4px 8px; border-radius: 8px; color: var(--muted); cursor: pointer; font-size: 12px; }
-.parts { display: flex; flex-wrap: wrap; gap: 0 12px; padding-top: 4px; }
 
 .error { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--yellow-line); border-radius: 9px; background: var(--warning-soft); color: var(--warning-ink); font-size: 12px; }
 .error button { flex-shrink: 0; min-height: 32px; padding: 4px 8px; font-weight: 700; text-decoration: underline; }
@@ -167,7 +164,7 @@
 .empty button { margin-top: 12px; }
 @media (hover: hover) and (pointer: fine) {
   .row:not([data-selected="true"]):hover { background: var(--surface-alt); }
-  .partPicker > summary:hover, .actions :is(a, button):not(:disabled):hover, .results button:hover, .empty button:hover { background: var(--neutral-hover); }
+  .actions :is(a, button):not(:disabled):hover, .results button:hover, .empty button:hover { background: var(--neutral-hover); }
   .uploadButton:hover:not(:disabled) { background: var(--primary-hover); }
 }
 @media (max-width: 1150px) {
@@ -187,7 +184,6 @@
   .results { font-size: 11px; }
   .rowMain { grid-template-columns: 32px minmax(0, 1fr); gap: 3px 10px; padding-block: 7px; }
   .rowMain > .actions { grid-column: 2; justify-content: flex-start; max-width: none; }
-  .partPicker { padding-inline-start: 50px; }
 }
 @media (max-height: 600px) {
   .repository { overflow-y: auto; }

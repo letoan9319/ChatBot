@@ -126,7 +126,7 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
         {(permissions.isAdmin || permissions.canManageKnowledge) && (
           <>
             <hr className={styles.menuDivider} />
-            <span className={styles.menuSectionLabel}>Quản trị</span>
+            <span className={styles.menuSectionLabel}>{permissions.isAdmin ? "Quản trị" : "Kiểm duyệt"}</span>
             {permissions.isAdmin && (
               <Link className={styles.menuAction} href="/admin" prefetch={false}>
                 Bảng điều khiển quản trị
@@ -137,7 +137,7 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
                 Quản lý tài liệu chung
               </Link>
             )}
-            {permissions.canManageKnowledge && (
+            {permissions.isAdmin && (
               <Link className={styles.menuAction} href="/admin/course" prefetch={false}>
                 Soạn lộ trình học
               </Link>

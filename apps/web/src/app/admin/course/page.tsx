@@ -17,7 +17,7 @@ export default async function CourseAdminPage() {
 
   const { data: roleRows, error: roleError } = await db.from("user_roles").select("role").eq("user_id", user.id);
   const permissions = resolveUserPermissions(roleError ? [] : extractRoleNames(roleRows));
-  if (!roleError && !permissions.canManageKnowledge) notFound();
+  if (!roleError && !permissions.isAdmin) notFound();
 
   return (
     <main className={styles.shell}>

@@ -23,7 +23,7 @@ export const guideTopics = {
     steps: [
       "Vào Kho tài liệu, chọn Tài liệu chung, rồi tìm theo tên, môn học hoặc khoảng trang.",
       "Trong Tài liệu của tôi, chọn môn học và bấm Tải tài liệu lên để thêm PDF hoặc DOCX. Chờ đến khi tài liệu báo Sẵn sàng.",
-      "Chọn Mở PDF hoặc Tải DOCX để xem bản gốc. Đánh dấu Chọn hỏi đáp để dùng tài liệu làm nguồn trong phiên học.",
+      "Chọn Mở PDF, Xem ảnh hoặc Tải DOCX để xem bản gốc. Đánh dấu Hỏi đáp để dùng toàn bộ tài liệu làm một nguồn.",
     ],
     action: "Mở kho tài liệu",
   },
@@ -43,9 +43,9 @@ export const guideTopics = {
     intro: "Chia mục tiêu học thành các việc có thể theo dõi.",
     art: "planner",
     steps: [
-      "Vào Kế hoạch, chọn Học theo tiến trình hoặc Tự học rồi bấm Tạo kế hoạch.",
-      "Điền Chủ đề, Mục tiêu và ngày ôn nếu cần. Chọn Tài liệu nguồn rồi bấm Lưu kế hoạch.",
-      "Trong Học theo tiến trình, trả lời câu tự kiểm tra để mở bài tiếp theo. Trong Tự học, dùng Thêm ghi chú và Thêm thẻ để ôn lại.",
+      "Trong Học theo tiến trình, chọn Bắt đầu hoặc Học tiếp bên cạnh môn học. Bấm vào số chương để xem lộ trình.",
+      "Trong Tự học, chọn Tạo kế hoạch hoặc dùng mẫu. Chọn chương, đặt mục tiêu, thêm tài liệu nếu cần rồi bấm Tạo kế hoạch.",
+      "Mở kế hoạch đã lưu để xem Tổng quan, Thẻ ghi nhớ, Luyện tập và Ghi chú. Bấm Lưu thay đổi sau khi chỉnh sửa.",
     ],
     action: "Mở kế hoạch",
   },

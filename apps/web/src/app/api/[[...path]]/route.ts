@@ -168,7 +168,7 @@ async function handle(request: NextRequest) {
     const [resource, rawId, action] = parts;
     const method = request.method;
     const body = () => readJsonBody(request, lessonPost ? LESSON_JSON_BYTES : undefined);
-    if (resource === "admin") {
+    if (resource === "admin" || (resource === "documents" && action === "ocr")) {
       const { data: roleRows, error: roleError } = await db
         .from("user_roles")
         .select("role")
@@ -178,6 +178,8 @@ async function handle(request: NextRequest) {
       if (!permissions.isAdmin) {
         throw new ApiError(403, "Bạn không có quyền truy cập khu vực quản trị.", "FORBIDDEN");
       }
+    }
+    if (resource === "admin") {
       if (rawId === "overview" && method === "GET" && parts.length === 2) {
         const { data, error } = await db.rpc("app_admin_overview");
         checkAdminRpc(error);
@@ -223,8 +225,7 @@ async function handle(request: NextRequest) {
     if (resource === "learning-plans" && parts.length === 1) {
       const columns = "id,mode,content,revision";
       if (method === "GET") {
-        const { data, error } = await db.from("learning_plans").select(columns)
-          .eq("user_id", user.id).order("created_at", { ascending: false }).limit(50);
+        const { data, error } = await db.rpc("app_list_learning_plans");
         check(error);
         return json(data ?? []);
       }
@@ -626,7 +627,7 @@ async function handle(request: NextRequest) {
             signedUrl = signed.signedUrl;
           }
           const page = request.nextUrl.searchParams.get("page");
-          const suffix = doc.file_type === "pdf" && page ? `#page=${z.coerce.number().int().min(1).max(200).parse(page)}` : "";
+          const suffix = doc.file_type === "pdf" && page ? `#page=${z.coerce.number().int().min(1).max(doc.page_count ?? 100000).parse(page)}` : "";
           const response = NextResponse.redirect(`${signedUrl}${suffix}`, 307);
           response.headers.set("Cache-Control", "private, no-store");
           return response;
@@ -638,14 +639,8 @@ async function handle(request: NextRequest) {
         return json(data);
       }
       if (method === "GET" && parts.length === 1) {
-        const { data, error } = await db
-          .from("documents")
-          .select(
-            "id,name,subject,file_type,size_bytes,status,error,created_at",
-          )
-          .neq("status", "deleted")
-          .order("created_at", { ascending: false });
-        check(error);
+        const { data, error } = await db.rpc("app_list_my_documents");
+        checkRepository(error);
         return json(data);
       }
       if (
@@ -848,24 +843,18 @@ async function handle(request: NextRequest) {
         .maybeSingle();
       check(error);
       if (!source) throw new ApiError(404, "Không tìm thấy nguồn.");
-      const { data: chunk, error: chunkError } = await db
-        .from("document_chunks")
-        .select("content")
-        .eq("id", source.chunk_id || "00000000-0000-0000-0000-000000000000")
-        .maybeSingle();
-      check(chunkError);
-      const { data: doc, error: docError } = await db.rpc("app_get_document", { p_id: source.document_id, p_chunk: null });
+      const { data: doc, error: docError } = await db.rpc("app_get_document", {
+        p_id: source.document_id, p_chunk: source.chunk_id,
+      });
       if (docError?.message.includes("NOT_FOUND")) return json({ ...source, available: false });
       checkRepository(docError);
-      if (!chunk || doc?.status !== "ready")
+      if (!source.chunk_id || doc?.status !== "ready" || !doc.requested_chunk_available)
         return json({ ...source, available: false });
-      let url: string | null = null;
-      if (doc.file_type === "pdf") {
-        url = `/api/documents/${source.document_id}/file?page=${source.page || 1}`;
-      } else if (isImageFileType(doc.file_type)) {
-        url = `/api/documents/${source.document_id}/file`;
-      }
-      return json({ ...source, available: true, content: chunk.content, url });
+      const page = doc.excerpt?.page ?? source.page;
+      const file = `/api/documents/${doc.id}/file`;
+      const url = doc.file_type === "pdf" && page ? `${file}?page=${page}` : file;
+      return json({ ...source, document_id: doc.id, document_name: doc.name, page, available: true, url,
+        ...(doc.can_view_ocr ? { content: doc.excerpt?.content } : {}) });
     }
     throw new ApiError(404, "Không tìm thấy API.");
   } catch (error) {

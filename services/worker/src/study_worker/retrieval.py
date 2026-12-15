@@ -212,9 +212,10 @@ def lexical_search_chunks(
     where_match = " or ".join(like_clauses)
     score_expr = " + ".join(score_terms)
     sql = f"""
-        select c.*, d.name as document_name, d.subject
+        select c.id,c.document_id,c.user_id,c.index_version,c.ordinal,c.content,
+                    c.page+d.page_offset as page,c.section,c.paragraph,d.name as document_name,d.subject
         from public.document_chunks c
-        join public.documents d on d.id = c.document_id
+        join app_private.document_index d on d.id=c.document_id
         where c.document_id = any(%s)
           and d.status = 'ready'
           and c.user_id = d.user_id
@@ -270,9 +271,10 @@ def expand_stub_chunks(
         ):
             cursor = conn.execute(
                 """
-                select c.*, d.name as document_name, d.subject
+                select c.id,c.document_id,c.user_id,c.index_version,c.ordinal,c.content,
+                    c.page+d.page_offset as page,c.section,c.paragraph,d.name as document_name,d.subject
                 from public.document_chunks c
-                join public.documents d on d.id = c.document_id
+                join app_private.document_index d on d.id=c.document_id
                 where c.document_id = %s
                   and c.user_id = %s
                   and d.user_id = %s

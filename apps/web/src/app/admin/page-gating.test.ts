@@ -27,6 +27,7 @@ vi.mock("@/core/supabase-server", () => ({
 
 import AdminPage from "./page";
 import KnowledgeAdminPage from "./knowledge/page";
+import CourseAdminPage from "./course/page";
 
 function mockRoles(roles: string[]) {
   mocks.from.mockImplementation((table: string) => {
@@ -106,12 +107,20 @@ describe("server component page gating for /admin and /admin/knowledge", () => {
 
     for (const roles of [["content_manager"], ["admin"]]) {
       mockRoles(roles);
-      mocks.rpc.mockResolvedValueOnce({ data: [], error: null });
+      mocks.rpc.mockResolvedValue({ data: [], error: null });
       const element = await KnowledgeAdminPage();
       expect(element).toBeTruthy();
     }
-    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc).toHaveBeenCalledTimes(4);
+    expect(mocks.rpc).toHaveBeenCalledWith("app_list_my_documents");
     expect(mocks.rpc).toHaveBeenCalledWith("app_list_knowledge_documents");
+  });
+
+  it("keeps course drafts and answer keys out of the document moderation role", async () => {
+    mockRoles(["content_manager"]);
+    await expect(CourseAdminPage()).rejects.toThrow("NEXT_NOT_FOUND");
+    mockRoles(["admin"]);
+    expect(await CourseAdminPage()).toBeTruthy();
   });
 
   it("redirects signed-out visitors to /auth", async () => {

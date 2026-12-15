@@ -190,9 +190,14 @@ def claim(conn, *, mineru_available=False):
         token = uuid4()
         job = conn.execute(
             """update public.jobs set status='running', attempts=least(attempts+1,3),lease_token=%s,
-            started_at=coalesce(started_at,now()),error=null where id=%s returning *""",
+            started_at=coalesce(started_at,now()),error=null where id=%s
+            returning *, (select scope from app_private.chat_document_scopes where job_id=jobs.id) as document_scope""",
             (token, job["id"]),
         ).fetchone()
+        # The public job contains selections, never the internal index IDs.
+        if scope := job.get("document_scope"):
+            job["selected_ids"] = job["payload"]["document_ids"]
+            job["payload"].update(scope)
         if job["message_id"] and not exhausted:
             conn.execute("delete from public.message_sources where message_id=%s", (job["message_id"],))
             conn.execute(
@@ -715,7 +720,9 @@ class Pipeline:
             if self.heartbeat.lost.is_set():
                 raise LostLease()
             return
-        if not 1 <= len(ids) <= 5 or len(set(ids)) != len(ids):
+        selected = job.get("selected_ids", ids)
+        if (not 1 <= len(selected) <= 5 or len(set(selected)) != len(selected)
+                or not set(selected).issubset(ids) or len(set(ids)) != len(ids)):
             raise Cancelled()
         owners = job["payload"].get("owners") or {str(doc_id): str(job["user_id"]) for doc_id in ids}
         query = (
@@ -942,10 +949,11 @@ class Pipeline:
         if not assistant_ids:
             return []
         cursor = self.conn.execute(
-            """select c.*, d.name as document_name, d.subject
+            """select c.id,c.document_id,c.user_id,c.index_version,c.ordinal,c.content,
+                    c.page+d.page_offset as page,c.section,c.paragraph,d.name as document_name,d.subject
             from public.message_sources ms
             join public.document_chunks c on c.id=ms.chunk_id and c.document_id=ms.document_id
-            join public.documents d on d.id=c.document_id
+            join app_private.document_index d on d.id=c.document_id
             where ms.message_id=any(%s::uuid[])
               and ms.user_id=%s
               and c.document_id=any(%s::uuid[])
@@ -1096,8 +1104,9 @@ class Pipeline:
                 ):
                     continue
                 row = self.conn.execute(
-                    """select c.*,d.name as document_name,d.subject from public.document_chunks c
-                    join public.documents d on d.id=c.document_id where c.id=%s and c.user_id=%s
+                    """select c.id,c.document_id,c.user_id,c.index_version,c.ordinal,c.content,
+                    c.page+d.page_offset as page,c.section,c.paragraph,d.name as document_name,d.subject from public.document_chunks c
+                    join app_private.document_index d on d.id=c.document_id where c.id=%s and c.user_id=%s
                     and c.document_id=%s and d.user_id=%s and d.status='ready'
                     and c.index_version=d.index_version and c.index_version=%s
                     and (%s::text is null or d.subject=%s)
@@ -1588,6 +1597,8 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
             raise RuntimeError("Another worker holds the queue lock. Use a session connection, not transaction pooling.")
         conn.execute("select embedding_profile,vector_collection from public.documents limit 0")
         conn.execute("select document_id from public.knowledge_documents limit 0")
+        conn.execute("select original_id from app_private.document_index limit 0")
+        conn.execute("select scope from app_private.chat_document_scopes limit 0")
         conn.execute("select ai_provider,chat_fallback_enabled from public.worker_heartbeats limit 0")
         conn.execute("select generation_provider,thinking_started_at,thinking_ms,thinking_content from public.messages limit 0")
         models = create_models(settings)

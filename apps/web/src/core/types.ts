@@ -9,11 +9,14 @@ export type StudyDocument = {
   created_at: string;
   scope?: "personal" | "knowledge";
   description?: string;
+  page_count?: number | null;
+  managed?: boolean;
 };
 export type DocumentDetail = StudyDocument & {
   scope: "personal" | "knowledge";
   requested_chunk_available: boolean;
-  excerpt: { id: string; content: string; page: number | null; section: string | null; paragraph: number | null } | null;
+  can_view_ocr: boolean;
+  excerpt: { id?: string; content?: string; page: number | null; section: string | null; paragraph: number | null } | null;
 };
 export type Conversation = { id: string; title: string; created_at: string };
 export type StudyStreak = {

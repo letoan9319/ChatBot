@@ -224,7 +224,7 @@ def test_pipeline_clears_partial_and_records_only_the_fallback_answer(monkeypatc
         def execute(self, sql, params):
             if "select role,content" in sql:
                 return SimpleNamespace(fetchall=lambda: [])
-            if "select c.*" in sql:
+            if "from public.document_chunks c" in sql and "where c.id=%s" in sql:
                 return SimpleNamespace(fetchone=lambda: source)
             if "update public.messages" in sql:
                 writes.append(params)

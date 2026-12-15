@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import type { StudyDocument } from "@/core/types";
-import { catalogEntries, catalogSearch, documentReaderHref, partLabel } from "@/core/document-catalog";
+import { catalogSearch, documentReaderHref } from "@/core/document-catalog";
 import { isImageFileType, statuses, subjects } from "@/core/validation";
 import { SelectField } from "./select-field";
 import { DocumentListRow } from "./document-list-row";
@@ -39,21 +39,14 @@ export function DocumentRepository({ documents, selected, loading, error, online
   const [actionId, setActionId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const processing = documents.filter((doc) => ["uploading", "queued", "processing"].includes(doc.status)).length;
-  const entries = catalogEntries(documents, mode === "knowledge");
-  const ready = entries.filter((entry) => entry.documents.every((doc) => doc.status === "ready")).length;
+  const ready = documents.filter(doc => doc.status === "ready").length;
   const search = catalogSearch(query, mode === "knowledge");
-  const filtered = entries.flatMap((entry) => {
-    const matches = entry.documents.filter((doc) => (subject === "all" || doc.subject === subject)
-      && (status === "all" || doc.status === status)
-      && search.matches(doc, entry.name, subjectName(doc.subject), entry.parts.find((part) => part.document.id === doc.id)));
-    return matches.length ? [{ ...entry, matches }] : [];
-  }).sort((a, b) => {
+  const filtered = documents.filter(doc => (subject === "all" || doc.subject === subject)
+    && (status === "all" || doc.status === status)
+    && search.matches(doc, subjectName(doc.subject))).sort((a, b) => {
     if (sort === "name") return a.name.localeCompare(b.name, "vi-VN", { numeric: true });
-    const date = (entry: typeof a) => {
-      const dates = entry.matches.map((doc) => Date.parse(doc.created_at));
-      return sort === "oldest" ? Math.min(...dates) : Math.max(...dates);
-    };
-    return (sort === "oldest" ? date(a) - date(b) : date(b) - date(a)) || a.name.localeCompare(b.name, "vi-VN");
+    return (sort === "oldest" ? 1 : -1) * (Date.parse(a.created_at) - Date.parse(b.created_at))
+      || a.name.localeCompare(b.name, "vi-VN");
   });
   const filteredActive = Boolean(query || subject !== "all" || status !== "all");
   const uploadDisabled = !online || uploading || documents.length >= 20;
@@ -65,7 +58,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
   }
   async function act(doc: StudyDocument, action: DocumentAction) {
     if (actionId) return;
-    if (action === "delete" && !window.confirm(`Xóa tài liệu “${doc.name}” và các đoạn nguồn?`)) return;
+    if (action === "delete" && !window.confirm(`Xóa tài liệu “${doc.name}” và dữ liệu liên quan?`)) return;
     setActionId(doc.id);
     try { await onAction(doc.id, action); } finally { setActionId(null); }
   }
@@ -112,7 +105,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
       {error && <div className={styles.error} role="alert"><span>Chưa thể cập nhật kho tài liệu. {documents.length > 0 ? "Đang hiển thị dữ liệu lần tải trước." : error}</span>
         <button onClick={() => void onRefresh()} disabled={loading}>Thử lại</button></div>}
       <div className={styles.results}>
-        <p role="status">{loading ? "Đang tải tài liệu…" : `${filtered.length}/${entries.length} tài liệu`}
+        <p role="status">{loading ? "Đang tải tài liệu…" : `${filtered.length}/${documents.length} tài liệu`}
           <span>Đã chọn {selected.length}/5 để hỏi đáp</span></p>
         {filteredActive && <button onClick={resetFilters}>Xóa bộ lọc</button>}
       </div>
@@ -122,37 +115,11 @@ export function DocumentRepository({ documents, selected, loading, error, online
             : filtered.length === 0 ? <div className={styles.empty}>
               <h3>{documents.length ? "Chưa tìm thấy tài liệu phù hợp" : mode === "knowledge" ? "Chưa có tài liệu chung" : "Giáo trình của bạn sẽ ở đây"}</h3>
               <p>{documents.length ? "Thử một tên khác hoặc bỏ bớt bộ lọc."
-                : mode === "knowledge" ? "Các nguồn RAG đã được quản trị viên xử lý và công bố sẽ xuất hiện tại đây. Tài liệu cá nhân nằm ở tab Tài liệu của tôi."
+                : mode === "knowledge" ? "Tài liệu được công bố sẽ xuất hiện tại đây. Tài liệu cá nhân nằm ở tab Tài liệu của tôi."
                   : "Chọn môn học rồi tải PDF hoặc DOCX lên. Tài liệu đã xử lý sẽ xuất hiện trong kho để đọc lại và hỏi đáp."}</p>
               {documents.length > 0 && <button onClick={resetFilters}>Xem tất cả tài liệu</button>}
-            </div> : <ul className={styles.list} aria-label="Danh sách tài liệu">{filtered.map((entry) => {
-              if (entry.parts.length) {
-                const matchedParts = entry.parts.filter((part) => entry.matches.some((doc) => doc.id === part.document.id));
-                const first = matchedParts[0];
-                const active = entry.parts.some((part) => selected.includes(part.document.id));
-                const href = documentReaderHref(first.document.id, search.page);
-                return <DocumentListRow key={entry.parts[0].document.id} type={first.document.file_type} selected={active}
-                  actions={<Link className={styles.openFile} href={href}>Đọc tài liệu</Link>}
-                  details={<details className={styles.partPicker}>
-                    <summary>Chọn phần để hỏi đáp<span className="sr-only">: {entry.name}</span></summary>
-                    <div className={styles.parts}>
-                      {matchedParts.map((part) => {
-                        const doc = part.document;
-                        const checked = selected.includes(doc.id);
-                        return <label className={styles.choose} key={doc.id}>
-                          <input type="checkbox" checked={checked} disabled={doc.status !== "ready" || (!checked && selected.length >= 5)}
-                            onChange={() => onChoose(doc.id)} />
-                          <span>{partLabel(part)}</span>
-                        </label>;
-                      })}
-                    </div>
-                  </details>}>
-                  <h3 title={entry.name}><Link href={href}>{entry.name}</Link></h3>
-                  <p className={styles.metadata}>{subjectName(first.document.subject)} · {entry.parts.length} phần · {partLabel(first)}
-                    {search.page ? " · đến trang " + search.page : ""}</p>
-                </DocumentListRow>;
-              }
-              const doc = entry.matches[0];
+            </div> : <ul className={styles.list} aria-label="Danh sách tài liệu">{filtered.map((doc) => {
+              const href = documentReaderHref(doc.id, search.page);
               const chosen = selected.includes(doc.id);
               const date = new Date(doc.created_at);
               return <DocumentListRow key={doc.id} type={doc.file_type} selected={chosen}
@@ -162,18 +129,19 @@ export function DocumentRepository({ documents, selected, loading, error, online
                       disabled={doc.status !== "ready" || (!chosen && selected.length >= 5)} onChange={() => onChoose(doc.id)} />
                     <span>{chosen ? "Đã chọn" : "Hỏi đáp"}</span>
                   </label>
-                  {doc.status === "ready" && <a className={styles.openFile} href={`/api/documents/${doc.id}/file`} target="_blank" rel="noopener noreferrer">
-                    {doc.file_type === "pdf" ? "Mở PDF" : isImageFileType(doc.file_type) ? "Xem ảnh" : "Tải DOCX"}<span className="sr-only">: {doc.name} (mở trong tab mới)</span>
+                  {doc.status === "ready" && <a className={styles.openFile} href={`/api/documents/${doc.id}/file${search.page ? "?page=" + search.page : ""}`} target="_blank" rel="noopener noreferrer">
+                    {doc.file_type === "pdf" ? (search.page ? `Mở trang ${search.page}` : "Mở PDF") : isImageFileType(doc.file_type) ? "Xem ảnh" : "Tải DOCX"}<span className="sr-only">: {doc.name} (mở trong tab mới)</span>
                   </a>}
                   {mode === "personal" && doc.status === "failed" && <button disabled={!online || actionId !== null} onClick={() => void act(doc, "retry")}>Thử xử lý lại</button>}
                   {mode === "personal" && doc.status === "uploading" && <button disabled={!online || actionId !== null} onClick={() => void act(doc, "complete")}>Xác nhận tải</button>}
                   {mode === "personal" && doc.status === "deleting" && doc.error && <button disabled={actionId !== null} onClick={() => void act(doc, "delete")}>Thử xóa lại</button>}
-                  {mode === "personal" && doc.status !== "deleting" && <button className={styles.delete} disabled={actionId !== null} onClick={() => void act(doc, "delete")}>
+                  {mode === "personal" && !doc.managed && doc.status !== "deleting" && <button className={styles.delete} disabled={actionId !== null} onClick={() => void act(doc, "delete")}>
                     {actionId === doc.id ? "Đang gửi…" : "Xóa"}<span className="sr-only"> {doc.name}</span></button>}
                 </>}>
-                <h3 title={doc.name}><Link href={`/study/documents/${doc.id}`}>{doc.name}</Link></h3>
+                <h3 title={doc.name}><Link href={href}>{doc.name}</Link></h3>
                 <p className={styles.metadata}>
                   <span>{subjectName(doc.subject)}</span><span>{fileSize(doc.size_bytes)}</span>
+                  {doc.page_count && <span>{doc.page_count} trang</span>}
                   <time dateTime={doc.created_at}>{Number.isNaN(date.getTime()) ? "Chưa xác định ngày" : dateFormat.format(date)}</time>
                   <span className={`pill ${doc.status}`}>{statuses[doc.status] ?? doc.status}</span>
                 </p>

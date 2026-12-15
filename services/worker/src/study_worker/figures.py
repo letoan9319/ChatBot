@@ -339,9 +339,9 @@ def select_document_figures(
                 page_ranks[key] = rank
 
     rows = conn.execute(
-        """select f.id,f.document_id,f.page,f.ordinal,f.kind,f.figure_label,f.caption,f.embedding,d.name as document_name
+        """select f.id,f.document_id,d.original_id,f.page+d.page_offset as page,f.ordinal,f.kind,f.figure_label,f.caption,f.embedding,d.name as document_name
         from public.document_figures f
-        join public.documents d on d.id=f.document_id
+        join app_private.document_index d on d.id=f.document_id
         where f.document_id=any(%s::uuid[]) and d.status='ready' and f.index_version=d.index_version
         order by f.page,f.ordinal""",
         (doc_ids,),
@@ -404,7 +404,7 @@ def select_document_figures(
         if key in seen:
             continue
         seen.add(key)
-        doc_id = str(row["document_id"])
+        doc_id = str(row.get("original_id") or row["document_id"])
         fig_id = str(row["id"])
         doc_name = str(row.get("document_name") or "Giáo trình").strip()
         short_doc = re.sub(r"\.(pdf|docx)$", "", doc_name, flags=re.IGNORECASE)

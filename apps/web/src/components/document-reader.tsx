@@ -7,8 +7,6 @@ import { isImageFileType, statuses, subjects } from "@/core/validation";
 import { Brand } from "./brand";
 import { ThemeToggle } from "./theme-provider";
 import { Markdown } from "./markdown";
-import { partLabel } from "@/core/document-catalog";
-import { DocumentVolumeNavigation, useDocumentVolume } from "./document-volume";
 import styles from "./document-reader.module.css";
 
 export function DocumentReader({ id, chunk, conversation, page }: { id: string; chunk?: string; conversation?: string; page?: number }) {
@@ -45,13 +43,9 @@ export function DocumentReader({ id, chunk, conversation, page }: { id: string; 
 
   const back = conversation ? `/study?conversation=${conversation}` : `/study?library=${document?.scope ?? "knowledge"}`;
   const excerpt = document?.excerpt;
-  const volume = useDocumentVolume(id, document?.scope === "knowledge");
-  const part = volume?.parts.find((item) => item.document.id === id);
-  const localPage = page && part && page >= part.firstPage && page <= part.lastPage
-    ? page - part.firstPage + 1
-    : chunk ? excerpt?.page : undefined;
+  const localPage = chunk ? excerpt?.page : page;
   const isImage = isImageFileType(document?.file_type);
-  const fileUrl = "/api/documents/" + id + "/file" + (!isImage && localPage ? "?page=" + localPage : "");
+  const fileUrl = "/api/documents/" + (document?.id ?? id) + "/file" + (!isImage && localPage ? "?page=" + localPage : "");
   const formattedSize = document
     ? document.size_bytes < 1024 * 1024
       ? `${Math.max(1, Math.round(document.size_bytes / 1024))} KB`
@@ -86,39 +80,30 @@ export function DocumentReader({ id, chunk, conversation, page }: { id: string; 
           <button onClick={() => setAttempt((value) => value + 1)}>Thử lại</button></section>
           : document && <>
             <article className={styles.document}>
-              <div className={styles.tags}><span>{document.scope === "knowledge" ? "TÀI LIỆU CHUNG · NGUỒN RAG" : "TÀI LIỆU CỦA TÔI"}</span>
+              <div className={styles.tags}><span>{document.scope === "knowledge" ? "TÀI LIỆU CHUNG" : "TÀI LIỆU CỦA TÔI"}</span>
                 <span className={`pill ${document.status}`}>{statuses[document.status] ?? document.status}</span></div>
-              <h1>{volume?.name ?? document.name}</h1>
-              {part && <p className={styles.metadata}>{partLabel(part)}{page && localPage ? " · đang mở trang " + page : ""}</p>}
+              <h1>{document.name}</h1>
               <p className={styles.metadata}>{subjects[document.subject as keyof typeof subjects] ?? document.subject}
-                <span> · {document.file_type.toUpperCase()} · {formattedSize}</span></p>
+                <span> · {document.file_type.toUpperCase()} · {formattedSize}{document.page_count ? ` · ${document.page_count} trang` : ""}</span></p>
               {document.description && <p>{document.description}</p>}
               {document.status === "ready" && <a className={styles.openFile} href={fileUrl}
-                target="_blank" rel="noopener noreferrer">{document.file_type === "pdf" ? `Mở PDF${localPage ? " tại trang " + (part ? localPage + part.firstPage - 1 : localPage) : " gốc"}` : isImage ? "Mở ảnh gốc" : "Tải tệp DOCX"}
+                target="_blank" rel="noopener noreferrer">{document.file_type === "pdf" ? `Mở PDF${localPage ? " tại trang " + localPage : " gốc"}` : isImage ? "Mở ảnh gốc" : "Tải tệp DOCX"}
                 <span className="sr-only"> (mở trong tab mới)</span></a>}
               {document.error && <p className="inline-error">{document.error}</p>}
             </article>
-            {document.status === "ready" && isImage && !volume && (
+            {document.status === "ready" && isImage && (
               <figure className={styles.imageFrame}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img className={styles.imagePreview} src={fileUrl} alt={document.name} />
               </figure>
             )}
-            {volume && <DocumentVolumeNavigation volume={volume} id={id} conversation={conversation} />}
-            {volume && <iframe className={styles.pdf} src={fileUrl}
-              title={volume.name + (part ? " · " + partLabel(part) : "")} />}
-            {(chunk || !volume) && <section className={styles.source} aria-label={chunk ? "Đoạn nguồn trích dẫn" : "Xem trước tài liệu"}>
-              <h2>{chunk ? "Đoạn nguồn được trích dẫn" : "Trích đoạn xem trước"}</h2>
-              {!document.requested_chunk_available ? <p>Đoạn nguồn này không còn ở phiên bản hiện tại. Bạn vẫn có thể mở tài liệu gốc để đối chiếu.</p>
-                : excerpt ? <>
-                  <p className={styles.location}>{excerpt.page ? `Trang ${part ? part.firstPage + excerpt.page - 1 : excerpt.page}`
-                    : [excerpt.section, excerpt.paragraph ? `Đoạn ${excerpt.paragraph}` : null].filter(Boolean).join(" · ") || "Đầu tài liệu"}</p>
-                  <div className={styles.excerpt}><Markdown content={excerpt.content} /></div>
-                </> : <p>{document.status !== "ready" ? "Tài liệu đang chờ xử lý. Đoạn nguồn sẽ có sau khi hoàn tất." : "Chưa có đoạn văn bản xem trước. Hãy mở tệp gốc."}</p>}
-            </section>}
-            {document.status === "ready" && <section className={styles.ocr} aria-label={part ? "Nội dung OCR của phần đang đọc" : "Toàn bộ nội dung đã nhận dạng"}>
+            {chunk && !document.requested_chunk_available && <p role="status">Trích dẫn không còn ở phiên bản hiện tại. Bạn vẫn có thể mở tài liệu gốc để đối chiếu.</p>}
+            {document.status === "ready" && document.file_type === "pdf" &&
+              <iframe className={styles.pdf} src={fileUrl} title={document.name} />}
+            {document.status === "ready" && document.can_view_ocr && <section className={styles.ocr} aria-label="Nội dung OCR">
+              {chunk && excerpt?.content && <div className={styles.excerpt}><Markdown content={excerpt.content} /></div>}
               <button className={styles.ocrToggle} onClick={() => void toggleOcr()} aria-expanded={ocrExpanded} disabled={ocrLoading}>
-                {ocrLoading ? "Đang tải nội dung…" : ocrExpanded ? "Thu gọn nội dung OCR" : part ? "Xem OCR của phần này" : "Xem toàn bộ nội dung OCR"}
+                {ocrLoading ? "Đang tải nội dung…" : ocrExpanded ? "Thu gọn nội dung OCR" : "Xem toàn bộ nội dung OCR"}
               </button>
               {ocrError && <p className="inline-error" role="alert">{ocrError}</p>}
               {ocrExpanded && ocrText && <div className={styles.ocrContent}><Markdown content={ocrText} /></div>}

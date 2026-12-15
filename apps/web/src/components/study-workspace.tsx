@@ -24,7 +24,6 @@ import { ChatPromptBox } from "./chat-prompt-box";
 import { ChatMascot } from "./chat-mascot";
 import { readApproach, ThinkingProgress } from "./thinking-progress";
 import { StreamingAnswer } from "./streaming-answer";
-import { catalogEntries } from "@/core/document-catalog";
 import { DocumentRepository } from "./document-repository";
 import { PixelNavigationIcon } from "./sidebar-icon";
 import { prepareChatImageFile, validateChatImage } from "@/core/chat-image";
@@ -788,7 +787,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           <aside id="panel-documents" className={styles.library} aria-label="Thư viện học tập">
             <div className={styles.libraryHeading}>
               <h2>{libraryView === "history" ? "Các phiên đã lưu" : "Tất cả tài liệu"}</h2>
-              <span className={styles.counter}>{libraryView === "documents" ? `${documents.length}/20 tệp cá nhân` : libraryView === "knowledge" ? `${catalogEntries(knowledge, true).length} tài liệu chung` : `${conversations.length} phiên`}</span>
+              <span className={styles.counter}>{libraryView === "documents" ? `${documents.length}/20 tệp cá nhân` : libraryView === "knowledge" ? `${knowledge.length} tài liệu chung` : `${conversations.length} phiên`}</span>
               <button className={styles.quietButton} onClick={() => setLibraryView(libraryView === "history" ? "knowledge" : "history")}>
                 {libraryView === "history" ? "Kho tài liệu" : "Lịch sử"}</button>
               {view === "library" && <button className={styles.quietButton} onClick={goToStudy}>Vào học{selected.length > 0 ? ` · ${selected.length} tài liệu` : ""}</button>}
@@ -1108,13 +1107,13 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   <span className="pill">[{source.label}]</span>
                   <h3>{source.document_name}</h3><p className={styles.sourceLocation}>{location(source)}</p>
                   {source.available ? <>
-                    <p className={styles.sourceExcerpt}>{source.content}</p>
+                    {permissions.isAdmin && source.content && <p className={styles.sourceExcerpt}>{source.content}</p>}
                     {source.url && <a className={styles.pdfLink} href={source.url} target="_blank" rel="noopener noreferrer">
-                      {isImageFileType(source.document_name.split(".").pop()) ? "Mở ảnh gốc" : "Mở trang PDF gốc"}
+                      {isImageFileType(source.document_name.split(".").pop()) ? "Mở ảnh gốc" : /\.docx$/i.test(source.document_name) ? "Tải DOCX" : "Mở trang PDF gốc"}
                     </a>}
                   </> : <p className={styles.emptyText}>Tài liệu đã bị xóa hoặc nguồn không còn khả dụng.</p>}
                 </article>
-                  : <div className={styles.emptyLibrary}><h3>Đối chiếu lời giải</h3><p>Chọn trích dẫn bên dưới câu trả lời để đọc đoạn nguồn và mở tài liệu gốc.</p></div>}
+                  : <div className={styles.emptyLibrary}><h3>Đối chiếu lời giải</h3><p>Chọn trích dẫn bên dưới câu trả lời để mở tài liệu gốc.</p></div>}
               {(allSources.length > 0 || allWebSources.length > 0) && <div className={styles.sourceList}>
                 <h3>Trong phiên học này</h3>
                 {allSources.map((item) => <button key={item.id} aria-pressed={source?.id === item.id} onClick={() => void openSource(item)}>

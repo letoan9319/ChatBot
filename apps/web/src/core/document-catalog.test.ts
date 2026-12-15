@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { catalogEntries, catalogSearch, documentReaderHref } from "./document-catalog";
+import { catalogSearch, documentReaderHref } from "./document-catalog";
 import type { StudyDocument } from "./types";
 
 const pdf = (id: string, name: string, subject = "physics"): StudyDocument => ({
@@ -7,41 +7,20 @@ const pdf = (id: string, name: string, subject = "physics"): StudyDocument => ({
 });
 
 describe("document catalog", () => {
-  it("sorts sections by original page and keeps different volumes and subjects separate", () => {
-    const docs = [
-      pdf("a", "Tap1 (trang 338-360).pdf"),
-      pdf("b", "Tap1 (trang 1-22).pdf"),
-      pdf("c", "Tap2 (trang 1-22).pdf"),
-      pdf("d", "Tap1 (trang 1-22).pdf", "calculus"),
-    ];
-    const entries = catalogEntries(docs, true);
-    expect(entries).toHaveLength(3);
-    expect(entries[0].parts.map((part) => part.document.id)).toEqual(["b", "a"]);
-    expect(catalogEntries(docs, false)).toHaveLength(4);
-  });
-
-  it("does not merge ambiguous overlapping ranges or ordinary numbered titles", () => {
-    const docs = [pdf("a", "Tap1 (trang 1-22).pdf"), pdf("b", "Tap1 (trang 20-32).pdf"), pdf("c", "Bài tập (1).pdf")];
-    expect(catalogEntries(docs, true).map((entry) => entry.name)).toEqual(docs.map((doc) => doc.name));
-  });
-
-  it("keeps the volume number next to its name when searching", () => {
-    const docs = [pdf("a", "Tap1 (trang 338-360).pdf"), pdf("b", "Giải tích 1 Giáo trình và 300 bài tập có lời giải (trang 309-351).pdf")];
-    const entries = catalogEntries(docs, true);
-    const search = catalogSearch("tap1 trang 340");
-    expect(entries.filter((entry) => search.matches(
-      entry.documents[0], entry.name, "Vật lý", entry.parts[0]
-    )).map((entry) => entry.name)).toEqual(["Tap1"]);
-  });
-
-  it("finds a volume and containing fragment by unaccented terms and original page", () => {
-    const docs = [pdf("a", "Tap1 (trang 316-337).pdf"), pdf("b", "Tap1 (trang 338-360).pdf")];
-    const [entry] = catalogEntries(docs, true);
+  const book = { ...pdf("book", "Tap1.pdf"), page_count: 515 };
+  it("opens absolute pages on one original file and keeps volume numbers distinct", () => {
     const search = catalogSearch("trang 340 vật lý Tập 1");
-    const parts = entry.parts.filter((part) => search.matches(part.document, entry.name, "Vật lý", part));
-    expect(parts.map((part) => part.document.id)).toEqual(["b"]);
-    expect(documentReaderHref(parts[0].document.id, search.page)).toBe("/study/documents/b?page=340");
-    const range = catalogSearch("tap1 trang 335–341");
-    expect(entry.parts.filter((part) => range.matches(part.document, entry.name, "Vật lý", part))).toHaveLength(2);
+    expect(search.matches(book, "Vật lý")).toBe(true);
+    expect(search.matches(pdf("other", "Tap2.pdf"), "Vật lý")).toBe(false);
+    expect(documentReaderHref(book.id, search.page)).toBe("/study/documents/book?page=340");
+    expect(catalogSearch("tap1 trang 335–341").matches(book, "Vật lý")).toBe(true);
+  });
+
+  it("rejects out-of-range pages, reversed ranges and non-PDF files", () => {
+    for (const query of ["trang 0", "trang 516", "trang 50-20"]) {
+      expect(catalogSearch(query).matches(book, "Vật lý")).toBe(false);
+    }
+    expect(catalogSearch("trang 2").matches({ ...book, file_type: "docx" }, "Vật lý")).toBe(false);
+    expect(catalogSearch("tap 1").matches(pdf("b", "Tap12.pdf"), "Vật lý")).toBe(false);
   });
 });

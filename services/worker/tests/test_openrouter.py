@@ -250,7 +250,7 @@ def test_pipeline_never_sends_unverified_vector_sources_to_rerank_or_chat(monkey
             if "select role,content" in sql:
                 assert params == ("conv", "alice", "question", "conv", "alice")
                 return SimpleNamespace(fetchall=lambda: [])
-            if "select c.*" in sql:
+            if "from public.document_chunks c" in sql and "where c.id=%s" in sql:
                 assert "d.subject=%s" in sql
                 assert params[1:] == (authorized_owner, "own-doc", authorized_owner, 1, subject, subject, mode == "library", "alice")
                 return SimpleNamespace(fetchone=lambda: canonical if params[0] == "own-chunk" else None)

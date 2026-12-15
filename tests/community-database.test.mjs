@@ -56,6 +56,7 @@ before(async () => {
     "202612010001_practice_attempts.sql",
     "202612020001_document_figures.sql",
     "202612150001_security_and_figure_fixes.sql",
+    "202612150002_original_documents.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -294,7 +295,7 @@ test("repository publication exposes safe metadata and authorized source/file ac
   await assert.rejects(rpc(viewer, "app_get_document", [personal.id]), /NOT_FOUND/);
   await asUser(viewer, async () => {
     assert.equal((await db.query("select * from documents where id=$1", [common.id])).rows.length, 0);
-    assert.equal((await db.query("select * from document_chunks where document_id=$1", [common.id])).rows.length, 1);
+    assert.equal((await db.query("select * from document_chunks where document_id=$1", [common.id])).rows.length, 0);
     assert.equal((await db.query("select * from storage.objects where name=$1", [common.path])).rows.length, 1);
     assert.equal((await db.query("select * from storage.objects where name=$1", [personal.path])).rows.length, 0);
     await assert.rejects(db.query("insert into knowledge_documents(document_id) values($1)", [personal.id]), /permission denied/);
@@ -630,9 +631,11 @@ test("learning plans isolate owners and reject ownership changes", async () => {
   });
 });
 
-test("course lessons are curated by managers, hide answers and grade progress on the server", async () => {
-  const manager = await learner(), student = await learner(), other = await learner();
-  await db.query("insert into user_roles(user_id,role) values($1,'content_manager')", [manager]);
+test("course lessons are curated by admins, hide answers and grade progress on the server", async () => {
+  const admin = await learner(), student = await learner(), other = await learner();
+  await db.query("insert into user_roles(user_id,role) values($1,'admin')", [admin]);
+  const moderator = await learner();
+  await db.query("insert into user_roles(user_id,role) values($1,'content_manager')", [moderator]);
   const lesson = "calculus.c2.l1";
   const quiz = [
     { question: "Đạo hàm của x^2?", options: ["x", "2x", "x^2"], correct: 1, explanation: "Quy tắc lũy thừa." },
@@ -641,16 +644,18 @@ test("course lessons are curated by managers, hide answers and grade progress on
   const save = (user, body, items, sources, publish, id = lesson) =>
     rpc(user, "app_save_course_lesson", [id, body, JSON.stringify(items), JSON.stringify(sources), publish]);
 
+  await assert.rejects(save(moderator, "Bài giảng", quiz, [], true), /FORBIDDEN/);
+  await assert.rejects(rpc(moderator, "app_manage_course_lessons", ["calculus"]), /FORBIDDEN/);
   await assert.rejects(save(student, "Bài giảng", quiz, [], true), /FORBIDDEN/);
-  await assert.rejects(save(manager, "Bài giảng", quiz, [], true, "calculus.bad"), /INVALID_INPUT/);
-  await assert.rejects(save(manager, "Bài giảng", [{ ...quiz[0], correct: 3 }], [], true), /INVALID_INPUT/);
-  await assert.rejects(save(manager, "  ", quiz, [], true), /EMPTY_LESSON/);
-  const privateDoc = await repositoryDocument(manager);
+  await assert.rejects(save(admin, "Bài giảng", quiz, [], true, "calculus.bad"), /INVALID_INPUT/);
+  await assert.rejects(save(admin, "Bài giảng", [{ ...quiz[0], correct: 3 }], [], true), /INVALID_INPUT/);
+  await assert.rejects(save(admin, "  ", quiz, [], true), /EMPTY_LESSON/);
+  const privateDoc = await repositoryDocument(admin);
   const citation = { label: "S1", document_id: privateDoc.id, document_name: "Giáo trình", page: 12, chunk_id: null };
-  await assert.rejects(save(manager, "Bài giảng [S1]", quiz, [citation], true), /INVALID_SOURCES/);
+  await assert.rejects(save(admin, "Bài giảng [S1]", quiz, [citation], true), /INVALID_SOURCES/);
   await db.query("insert into knowledge_documents(document_id) values($1)", [privateDoc.id]);
 
-  assert.equal((await save(manager, "Bản nháp", quiz, [citation], false)).status, "draft");
+  assert.equal((await save(admin, "Bản nháp", quiz, [citation], false)).status, "draft");
   assert.equal(await rpc(student, "app_course_lesson", [lesson]), null);
   assert.deepEqual((await rpc(student, "app_course_overview", ["calculus"])).published, []);
   await asUser(student, async () => {
@@ -658,9 +663,9 @@ test("course lessons are curated by managers, hide answers and grade progress on
     await assert.rejects(db.query("insert into course_progress(lesson_id,passed_at) values($1,now())", [lesson]), /permission denied/);
   });
   await assert.rejects(rpc(student, "app_manage_course_lessons", ["calculus"]), /FORBIDDEN/);
-  assert.equal((await rpc(manager, "app_manage_course_lessons", ["calculus"]))[0].quiz[0].correct, 1);
+  assert.equal((await rpc(admin, "app_manage_course_lessons", ["calculus"]))[0].quiz[0].correct, 1);
 
-  assert.equal((await save(manager, "Bài giảng [S1]", quiz, [citation], true)).status, "published");
+  assert.equal((await save(admin, "Bài giảng [S1]", quiz, [citation], true)).status, "published");
   const shown = await rpc(student, "app_course_lesson", [lesson]);
   assert.equal(shown.body, "Bài giảng [S1]");
   assert.deepEqual(shown.quiz[0], { question: quiz[0].question, options: quiz[0].options });
@@ -688,8 +693,9 @@ test("course lessons are curated by managers, hide answers and grade progress on
   assert.equal((await rpc(student, "app_course_overview", ["calculus"])).progress.length, 2);
   await assert.rejects(rpc(student, "app_complete_lesson", ["unknown.c1.l1"]), /INVALID_INPUT/);
 
-  assert.equal((await save(manager, "Bản sửa", quiz, [], false)).published_at, null);
+  assert.equal((await save(admin, "Bản sửa", quiz, [], false)).published_at, null);
   assert.equal(await rpc(student, "app_course_lesson", [lesson]), null);
+  await db.query("delete from user_roles where user_id in ($1,$2)", [admin, moderator]);
   await db.exec("set role anon");
   try {
     await assert.rejects(db.query("select app_course_overview('calculus')"), /permission denied/);
@@ -1154,6 +1160,7 @@ test("document_figures enforces table privileges, index_version matching, and Su
       db.query("delete from public.document_figures where id=$1", [currentFigId]),
       /permission denied/,
     );
+    await assert.rejects(db.query("select caption from public.document_figures where id=$1", [currentFigId]), /permission denied/);
     const visible = await db.query("select id from public.document_figures where document_id=$1", [doc.id]);
     assert.deepEqual(visible.rows.map((r) => r.id), [currentFigId]);
     const storageRows = await db.query(
@@ -1166,6 +1173,7 @@ test("document_figures enforces table privileges, index_version matching, and Su
   // app_document_figure serves current version and hides stale version & unauthorized docs.
   const fig = await rpc(owner, "app_document_figure", [doc.id, currentFigId]);
   assert.equal(fig.id, currentFigId);
+  assert.equal(fig.caption, null);
   await assert.rejects(rpc(owner, "app_document_figure", [doc.id, staleFigId]), /NOT_FOUND/);
   await assert.rejects(rpc(other, "app_document_figure", [doc.id, currentFigId]), /NOT_FOUND/);
   await asUser(other, async () => {
@@ -1187,4 +1195,69 @@ test("document_figures enforces table privileges, index_version matching, and Su
     );
     assert.deepEqual(storageRows.rows.map((r) => r.name), [currentPath]);
   });
+});
+
+test("a whole book is one selection, with private version snapshots and absolute citations", async () => {
+  const owner = await learner(), manager = await learner(), student = await learner(), admin = await learner();
+  await db.query("insert into user_roles(user_id,role) values($1,'admin'),($2,'content_manager'),($3,'content_manager')", [admin, manager, owner]);
+  const pages = [];
+  for (let i = 0; i < 7; i++) pages.push(await repositoryDocument(owner));
+  const first = pages[0].id, last = pages[6], figure = randomUUID();
+  await db.query(
+    `insert into public.document_figures(id,document_id,user_id,index_version,page,ordinal,kind,storage_path,storage_provider,mime_type,width,height,caption)
+     values ($1,$2,$3,1,23,0,'embedded',$4,'r2','image/jpeg',300,200,'OCR text')`,
+    [figure,last.id,owner,`figures/${last.id}/${figure}.jpg`],
+  );
+  await db.query("insert into app_private.document_originals(id,name,storage_path,size_bytes,page_count) values($1,'Original.pdf','books/original.pdf',124567,350)", [first]);
+  for (const [i, part] of pages.entries()) {
+    await db.query("insert into app_private.document_parts values($1,$2,$3)", [part.id, first, i*50]);
+  }
+  assert.equal(await rpc(owner, "app_set_knowledge_publication", [first,true]), true);
+  assert.equal((await rpc(owner,"app_list_my_documents")).length, 1);
+  for (const user of [owner, manager, student]) {
+    const books = (await rpc(user,"app_list_knowledge_documents")).filter(x => pages.some(p => p.id === x.id));
+    assert.deepEqual(books.map(b => b.name), ["Original.pdf"]);
+    const doc = await rpc(user,"app_get_document",[last.id,last.chunk]);
+    assert.equal(doc.id,first);
+    assert.equal(doc.excerpt.page,323);
+    const image = await rpc(user,"app_document_figure",[first,figure]);
+    assert.equal(image.page,323);
+    assert.equal(image.caption,null);
+    assert.equal(image.document_id,first);
+    assert.equal(doc.can_view_ocr,false);
+    assert.equal("content" in doc.excerpt,false);
+    assert.equal((await rpc(user,"app_document_file",[last.id])).storage_path,"books/original.pdf");
+    await assert.rejects(rpc(user,"app_get_document_ocr",[first]),/FORBIDDEN/);
+    await asUser(user,async () => {
+      assert.equal((await db.query("select content from document_chunks where id=$1",[last.chunk])).rows.length,0);
+      assert.equal((await db.query("select name from documents where id=$1",[last.id])).rows.length,0);
+      assert.equal((await db.query("select name from storage.objects where name=$1",[last.path])).rows.length,0);
+    });
+  }
+  const plan = randomUUID();
+  await db.query("insert into learning_plans(id,user_id,mode,content) values($1,$2,'self',$3)",
+    [plan,student,{ documents: [last.id,first], topic: "Test", notes: [] }]);
+  assert.deepEqual((await rpc(student,"app_list_learning_plans"))[0].content.documents,[first]);
+  assert.deepEqual(await rpc(manager,"app_list_learning_plans"),[]);
+  assert.deepEqual((await db.query("select content from learning_plans where id=$1",[plan])).rows[0].content.documents,[last.id,first]);
+  assert.equal((await rpc(admin,"app_document_figure",[first,figure])).caption,"OCR text");
+  assert.match((await rpc(admin,"app_get_document_ocr",[first])).text,/Trang 23[\s\S]+Trang 323/);
+  await db.query("insert into worker_heartbeats(id) values($1)", [randomUUID()]);
+  const conversation = await rpc(student,"app_create_conversation",[randomUUID()]);
+  await assert.rejects(rpc(student,"app_send_message",[conversation,"Hỏi",[last.id],randomUUID()]),/INVALID_DOCUMENTS/);
+  const key = randomUUID();
+  const job = await rpc(student,"app_send_message",[conversation,"Hỏi",[first],key]);
+  assert.deepEqual(job.payload.document_ids,[first]);
+  assert.equal((await rpc(student,"app_send_message",[conversation,"Hỏi",[first],key])).id,job.id);
+  const {rows} = await db.query("update public.jobs set status='running' where id=$1 returning *, (select scope from app_private.chat_document_scopes where job_id=jobs.id) as document_scope",[job.id]);
+  const scope = rows[0].document_scope;
+  assert.deepEqual(scope.document_ids,pages.map(p => p.id).sort());
+  assert.equal(scope.owners[last.id],owner);
+  assert.equal(scope.versions[last.id],1);
+  await db.query("delete from knowledge_documents where document_id=$1",[last.id]);
+  await assert.rejects(rpc(student,"app_document_file",[first]),/NOT_FOUND/);
+  assert.equal(await rpc(manager,"app_set_knowledge_publication",[first,false]),true);
+  await assert.rejects(rpc(admin,"app_get_document_ocr",[first]),/NOT_FOUND/);
+  await assert.rejects(rpc(manager,"app_set_knowledge_publication",[first,true]),/DOCUMENT_NOT_PUBLISHABLE/);
+  assert.equal(await rpc(owner,"app_set_knowledge_publication",[first,true]),true);
 });

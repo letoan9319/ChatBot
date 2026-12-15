@@ -65,3 +65,21 @@ def test_invalid_document_sets_never_reach_vector_search(ids):
     value = Pipeline.__new__(Pipeline)
     with pytest.raises(Cancelled):
         value.chat_documents({"payload": {"document_ids": ids}})
+
+
+def test_one_book_reauthorizes_every_internal_source():
+    ids = [str(i) for i in range(7)]
+    job = {"user_id": "viewer", "selected_ids": ["0"], "payload": {
+        "document_ids": ids, "owners": dict.fromkeys(ids, "publisher"), "versions": dict.fromkeys(ids, 1),
+    }}
+    rows = [{"id": i, "user_id": "publisher", "status": "ready", "index_version": 1,
+             "embedding_profile": "ollama:bge-m3", "vector_collection": "study_bge_m3_v1"} for i in ids]
+    pipeline = pipeline_with_documents([])
+    pipeline.conn = SimpleNamespace(execute=lambda sql, params: SimpleNamespace(fetchall=lambda: rows))
+    assert pipeline.chat_documents(job) == []
+    rows[-1]["index_version"] = 2
+    with pytest.raises(Cancelled):
+        pipeline.chat_documents(job, lock=True)
+    rows.pop()
+    with pytest.raises(Cancelled):
+        pipeline.chat_documents(job, lock=True)

@@ -30,16 +30,15 @@ export default async function KnowledgeAdminPage() {
   let loadFailed = Boolean(roleError);
   if (permissions.canManageKnowledge) {
     const [own, shared] = await Promise.all([
-      db.from("documents").select("id,name,subject,file_type").eq("user_id", user.id)
-        .eq("status", "ready").order("created_at", { ascending: false }),
+      db.rpc("app_list_my_documents"),
       db.rpc("app_list_knowledge_documents"),
     ]);
     loadFailed = Boolean(own.error || shared.error);
     if (!loadFailed) {
       published = shared.data as PublishedDocument[];
       const publishedIds = new Set(published.map((document) => document.id));
-      documents = (own.data as ManageableDocument[]).filter(
-        (document) => !publishedIds.has(document.id) && !isQuestionImageName(document.name),
+      documents = (own.data as (ManageableDocument & { status: string })[]).filter(
+        (document) => document.status === "ready" && !publishedIds.has(document.id) && !isQuestionImageName(document.name),
       );
     }
   }
@@ -53,7 +52,7 @@ export default async function KnowledgeAdminPage() {
             {permissions.isAdmin && (
               <Link className={styles.back} href="/admin">Bảng điều khiển quản trị</Link>
             )}
-            <Link className={styles.back} href="/admin/course">Soạn lộ trình học</Link>
+            {permissions.isAdmin && <Link className={styles.back} href="/admin/course">Soạn lộ trình học</Link>}
           </nav>
           <ThemeToggle />
         </div>
