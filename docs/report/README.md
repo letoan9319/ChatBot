@@ -1,4 +1,4 @@
-# Bộ nguồn LaTeX Báo cáo Học phần Dự án — LearnStep
+# Bộ nguồn LaTeX Báo cáo Học phần Dự án — Mô hình SLM chuyên miền (Demo LearnStep)
 
 Thư mục `docs/report/` chứa toàn bộ mã nguồn LaTeX, sơ đồ hệ thống và biểu đồ thực nghiệm sẵn sàng tải lên **Overleaf** (hoặc biên dịch cục bộ bằng TeX Live / MiKTeX) theo chuẩn mẫu báo cáo của Trường Đại học Công nghệ -- ĐHQGHN.
 
@@ -6,10 +6,10 @@ Thư mục `docs/report/` chứa toàn bộ mã nguồn LaTeX, sơ đồ hệ th
 
 - `main.tex`: Tệp gốc cấu hình trang, font tiếng Việt, bảng biểu, macro khung ảnh chụp màn hình và ghép toàn bộ các chương.
 - `chapters/00-frontmatter.tex`: Trang bìa khung viền đen, trang Ý kiến đánh giá, Lời cảm ơn và Tổng quan.
-- `chapters/01-gioi-thieu.tex`: Chương 1 -- Đặt vấn đề, mục tiêu, câu hỏi nghiên cứu và tiến trình phát triển.
-- `chapters/02-co-so-ly-thuyet.tex`: Chương 2 -- Cơ sở lý thuyết (SLM/GGUF, RAG lai, OCR/MinerU, PGMQ/RLS/R2, QLoRA/Reasoning Distillation, Leitner).
-- `chapters/03-thiet-ke-va-trien-khai.tex`: Chương 3 -- Kiến trúc triển khai, lược đồ DB/bảo mật, pipeline tài liệu/hình minh họa, pipeline RAG Socratic, hệ sinh thái học tập (kèm 6 khung chờ screenshot) và quy trình SFT/LoRA.
-- `chapters/04-thuc-nghiem-va-danh-gia.tex`: Chương 4 -- Môi trường đo kiểm, kết quả 391 ca kiểm thử tự động, đối chứng Baseline v1 vs. Pipeline v2, độ trễ/VRAM và phân tích SFT v2.
+- `chapters/01-gioi-thieu.tex`: Chương 1 -- Đặt vấn đề, mục tiêu nghiên cứu SLM chuyên miền, câu hỏi nghiên cứu và tiến trình phát triển.
+- `chapters/02-co-so-ly-thuyet.tex`: Chương 2 -- Cơ sở lý thuyết (SLM/GGUF, Reasoning Distillation & QLoRA, RAG lai, VLM/OCR/MinerU và kiến trúc demo).
+- `chapters/03-thiet-ke-va-trien-khai.tex`: Chương 3 -- Phần chính về chưng cất DeepSeek, QLoRA Qwen3.5-4B, điều khiển suy luận SLM (RAG lai, Socratic, Vision OCR, Search Engine) và phần demo mở rộng LearnStep (kèm 6 khung chờ screenshot).
+- `chapters/04-thuc-nghiem-va-danh-gia.tex`: Chương 4 -- Thực nghiệm mô hình SLM SFT v2 (smoke test, held-out, 30-case), tối ưu P0/P1, độ trễ/VRAM 6 GB và kiểm thử tích hợp demo (391 test).
 - `chapters/05-ket-luan.tex`: Chương 5 -- Kết luận, hạn chế và hướng phát triển.
 - `chapters/99-tai-lieu-tham-khao.tex`: 15 tài liệu tham khảo định dạng IEEE.
 - `figures/`: 14 sơ đồ hệ thống từ `docs/diagrams/` và 3 biểu đồ thống kê thực nghiệm (`chart-*.png`).

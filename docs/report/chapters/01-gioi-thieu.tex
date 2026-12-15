@@ -2,58 +2,54 @@
 
 \subsection{Đặt vấn đề}
 
-Trong bối cảnh giáo dục đại học hiện đại tại Việt Nam, các học phần toán và khoa học cơ bản ở năm thứ nhất và năm thứ hai -- đặc biệt là \textbf{Giải tích}, \textbf{Đại số tuyến tính} và \textbf{Vật lý đại cương} -- đóng vai trò nền tảng cho toàn bộ khối ngành kỹ thuật và công nghệ. Tuy nhiên, quá trình tự học các môn học này thường gặp nhiều rào cản thực tế. Giáo trình đại học chứa mật độ cao các định nghĩa hình thức, hệ ký hiệu chuyên biệt, công thức LaTeX phức tạp cùng đồ thị và hình vẽ minh họa, khiến sinh viên gặp khó khăn khi tự tra cứu, liên kết kiến thức giữa nhiều tài liệu hoặc kiểm tra lại bước giải sai của bản thân.
-
-Sự phát triển nhanh chóng của các mô hình ngôn ngữ lớn (LLM) mở ra cơ hội xây dựng trợ giảng ảo hỗ trợ học tập 24/7. Tuy vậy, việc sử dụng trực tiếp các chatbot AI thương mại tổng quát vào học tập đại cương bộc lộ năm hạn chế cốt lõi:
+Các học phần toán và khoa học cơ bản ở bậc đại học -- tiêu biểu như \textbf{Giải tích}, \textbf{Đại số tuyến tính} và \textbf{Vật lý đại cương} -- đòi hỏi người học nắm vững định nghĩa hình thức, ký hiệu chuyên ngành, biến đổi toán học nhiều bước và đọc hiểu đồ thị/hình vẽ kỹ thuật. Trong khi các mô hình ngôn ngữ lớn (LLM) thương mại trên đám mây mang lại năng lực suy luận mạnh, việc ứng dụng trực tiếp chúng vào hỗ trợ tự học đại học bộc lộ bốn rào cản cốt lõi:
 \begin{enumerate}
-  \item \textbf{Ảo giác kiến thức và thiếu trích dẫn kiểm chứng:} Mô hình tổng quát thường tự tin sinh ra công thức hoặc phát biểu sai lệch so với giáo trình của nhà trường, đồng thời không dẫn chiếu tới trang hay đoạn văn bản gốc để người học đối chiếu.
-  \item \textbf{Phản tác dụng sư phạm khi giải hộ bài tập:} Thay vì hướng dẫn tư duy từng bước, chatbot thông thường có xu hướng xuất ra lời giải hoàn chỉnh và đáp án cuối cùng, làm giảm khả năng tự giải quyết vấn đề của sinh viên.
-  \item \textbf{Thiếu đồng bộ với ngữ cảnh học liệu đa định dạng:} Sinh viên thường học từ bộ giáo trình PDF/DOCX nội bộ hoặc chụp ảnh đề bài tập, trong khi các mô hình chỉ dựa trên văn bản thuần khó giữ nguyên định dạng ký hiệu toán học hoặc đọc chính xác ảnh đề bài tiếng Việt.
-  \item \textbf{Rào cản chi phí, quyền riêng tư và hạ tầng:} Gọi API LLM thương mại liên tục tạo chi phí vận hành cao và rủi ro gửi tài liệu nội bộ ra ngoài, trong khi suy luận cục bộ lại bị giới hạn bởi dung lượng VRAM phổ thông (khoảng 6~GB trên laptop sinh viên).
-  \item \textbf{Thiếu một không gian học tập liên thông:} Việc hỏi đáp rời rạc không gắn liền với lộ trình chương mục, hệ thống thẻ ghi nhớ ôn tập ngắt quãng, bài tự kiểm tra và thảo luận nhóm học tập.
+  \item \textbf{Chi phí, quyền riêng tư và phụ thuộc hạ tầng đám mây:} Gọi API mô hình lớn liên tục làm tăng chi phí vận hành và tạo rủi ro gửi giáo trình nội bộ ra ngoài, trong khi phần cứng phổ thông của sinh viên và giảng viên thường chỉ dừng ở mức GPU \textbf{6~GB VRAM}.
+  \item \textbf{Ảo giác tri thức và thiếu trích dẫn kiểm chứng:} Khi dùng mô hình ngôn ngữ nhỏ (\textit{Small Language Model -- SLM}) nguyên bản kích thước 3--7 tỷ tham số cho tiếng Việt chuyên ngành, mô hình dễ nhầm lẫn thuật ngữ (ví dụ nhầm \textit{lực không thế} với \textit{lực không sinh công}, hoặc nhầm tên quy tắc tích phân) và tự bịa hoặc gắn sai nhãn nguồn đối chiếu từ tài liệu học tập.
+  \item \textbf{Phản tác dụng sư phạm khi giải hộ trọn gói:} Trợ giảng AI mặc định có xu hướng xuất ra toàn bộ lời giải và đáp án cuối cùng thay vì dẫn dắt tư duy từng bước theo phương pháp Socratic, khiến người học ỷ lại và giảm năng lực tự giải quyết vấn đề.
+  \item \textbf{Hạn chế về ngữ cảnh đa phương thức và tích hợp thực tế:} Sinh viên thường học kết hợp tài liệu PDF/DOCX nội bộ với ảnh chụp đề bài có chứa công thức LaTeX; đồng thời bản thân một mô hình SLM đứng riêng lẻ khó phát huy giá trị nếu thiếu môi trường thử nghiệm thực tế gắn với kho tài liệu, lộ trình học và ôn tập có kiểm soát.
 \end{enumerate}
 
-Xuất phát từ những vấn đề trên, dự án \textbf{LearnStep} được xây dựng nhằm tạo ra một hệ thống trợ giảng AI tiếng Việt chuyên biệt cho Giải tích, Đại số tuyến tính và Vật lý đại cương, kết hợp chặt chẽ kỹ thuật \textit{Retrieval-Augmented Generation (RAG)} lai có trích dẫn kiểm chứng, cơ chế hướng dẫn sư phạm Socratic, kiến trúc \textit{Hybrid Cloud--Local} tối ưu cho GPU 6~GB VRAM và một hệ sinh thái tự học toàn diện.
+Xuất phát từ các bài toán trên, đề tài tập trung vào \textbf{nghiên cứu và phát triển mô hình SLM chuyên miền hỗ trợ học tập các môn ở bậc đại học}, lấy nền tảng từ mô hình đa phương thức 4 tỷ tham số \texttt{Qwen3.5-4B} lượng tử hóa 4-bit (\texttt{GGUF Q4\_K\_M}), kết hợp kỹ thuật \textbf{chưng cất chuỗi suy luận} từ mô hình thầy quy mô lớn (\texttt{DeepSeek-V4.1-Flash}), tinh chỉnh tham số hiệu quả (\textbf{QLoRA}) và tầng điều khiển suy luận chuyên miền (RAG lai, sư phạm Socratic, kiểm định trích dẫn hậu kiểm, Vision OCR 0-swap). Bên cạnh nghiên cứu cốt lõi về mô hình, nhóm xây dựng hệ thống ứng dụng web \textbf{LearnStep} làm \textbf{hệ thống demo mở rộng} nhằm minh họa cách tích hợp và kiểm chứng mô hình SLM trong một sản phẩm học tập đa người dùng hoàn chỉnh.
 
 \subsection{Mục tiêu nghiên cứu và phát triển}
 
-Dự án hướng tới các mục tiêu kỹ thuật và học thuật trọng tâm sau:
+Đề tài hướng tới bốn mục tiêu trọng tâm, trong đó ba mục tiêu đầu tập trung trực tiếp vào mô hình SLM và một mục tiêu dành cho hệ thống demo mở rộng:
 \begin{itemize}
-  \item \textbf{Xây dựng kiến trúc phân tán an toàn và linh hoạt:} Tách biệt tầng giao diện và API không trạng thái trên đám mây (Next.js trên Vercel, xác thực và cơ sở dữ liệu PostgreSQL trên Supabase, lưu trữ đối tượng trên Cloudflare R2) với worker suy luận AI bất đồng bộ (Python, Qdrant, Ollama) thông qua hàng đợi PGMQ và cơ chế khóa thuê bao (\textit{lease/fencing}).
-  \item \textbf{Triển khai pipeline RAG lai có trích dẫn xác thực cho học liệu STEM tiếng Việt:} Hỗ trợ tải lên, trích xuất cấu trúc PDF/DOCX và hình ảnh giáo trình; kết hợp tìm kiếm vector dày đặc (\texttt{BGE-M3}, 1024 chiều) với tìm kiếm từ vựng tiếng Việt trên PostgreSQL; ràng buộc nhãn nguồn \texttt{[S1]}--\texttt{[S5]} và kiểm định hậu kiểm nhằm ngăn chặn trích dẫn bịa đặt.
-  \item \textbf{Thiết kế trợ giảng sư phạm Socratic và hỗ trợ đa phương thức:} Tự động phân biệt câu hỏi khái niệm (giải thích ngắn gọn theo nguồn) và bài tập tính toán/chứng minh (gợi ý từng bước, không làm lộ đáp án cuối), tích hợp nhận diện ảnh đề bài bằng Vision OCR và chế độ suy luận từng bước (\textit{thinking stream}).
-  \item \textbf{Phát triển hệ sinh thái học tập khép kín và bảo mật đa người dùng:} Cung cấp kho tài liệu chung/riêng phân quyền qua Row-Level Security (RLS) và RPC, lộ trình 8 chương theo môn học, kế hoạch tự học với thẻ ghi nhớ Leitner, đề luyện tập chấm phía máy chủ, chuỗi ngày học và nhóm học tập.
-  \item \textbf{Thực nghiệm, đo kiểm toàn diện và thử nghiệm tinh chỉnh mô hình:} Xây dựng bộ kiểm thử tự động (Web, PostgreSQL nhúng PGlite, Python worker), chạy benchmark thực tế trên GPU 6~GB VRAM trước/sau tối ưu pipeline và đánh giá định lượng hiệu quả tinh chỉnh mô hình \texttt{Qwen3.5-4B} theo hướng chưng cất suy luận (\textit{reasoning SFT}).
+  \item \textbf{Xây dựng quy trình chưng cất dữ liệu và tinh chỉnh QLoRA cho SLM chuyên miền:} Thiết kế bộ dữ liệu chưng cất hai giai đoạn bằng tiếng Việt từ mô hình thầy \texttt{deepseek-ai/\allowbreak deepseek-v4.1-flash-1017} trên bài toán Giải tích, Đại số tuyến tính và Vật lý đại cương; áp dụng phễu lọc đa tầng chống rò rỉ họ bài để huấn luyện QLoRA trên \texttt{Qwen/Qwen3.5-4B} và đóng gói thành tệp \texttt{GGUF Q4\_K\_M} chạy cục bộ qua Ollama.
+  \item \textbf{Thiết kế tầng điều khiển suy luận chuyên miền cho SLM trên phần cứng 6~GB VRAM:} Kết hợp truy xuất lai (\texttt{BGE-M3} 1024 chiều trên Qdrant và đối khớp từ vựng tiếng Việt trên PostgreSQL), chính sách gợi ý Socratic không tiết lộ đáp án, cơ chế kiểm định nhãn nguồn \texttt{[S1]}--\texttt{[S5]}, xử lý ảnh đề bài trực tiếp bằng Vision OCR không hoán đổi VRAM, trích chọn hình minh họa giáo trình và tra cứu web/học thuật bổ trợ.
+  \item \textbf{Đánh giá định lượng đa chiều và tối ưu hóa SLM thực tế:} Thực nghiệm đối chứng công bằng giữa mô hình gốc \texttt{qwen3.5:4b-q4\_K\_M}, phiên bản tối ưu hóa suy luận P0/P1 và phiên bản tinh chỉnh chưng cất SFT v2 (\texttt{qwen3.5:4b-learnstep}) trên bộ kiểm chuẩn 30 ca, hai vòng smoke test và tập held-out về chất lượng trích dẫn, độ đúng chuyên môn, độ trễ p50/p95 và mức tiêu thụ VRAM.
+  \item \textbf{Xây dựng hệ thống demo mở rộng LearnStep:} Triển khai mô hình SLM vào kiến trúc web \textit{Hybrid Cloud--Local} (Next.js/Vercel, Supabase PostgreSQL RLS/RPC/PGMQ, Cloudflare R2) kèm kho tài liệu, lộ trình 8 chương (72 bài học), không gian tự học Leitner 5 hộp và nhóm học tập cộng đồng.
 \end{itemize}
 
 \subsection{Câu hỏi nghiên cứu và bài toán kỹ thuật}
 
-Quá trình thực hiện dự án tập trung giải quyết ba câu hỏi cốt lõi:
+Quá trình thực hiện đề tài tập trung trả lời ba câu hỏi nghiên cứu cốt lõi về SLM chuyên miền và khả năng triển khai ứng dụng:
 \begin{enumerate}
-  \item \textbf{Truy xuất lai và kiểm soát trích dẫn:} Làm thế nào để kết hợp nhúng ngữ nghĩa đa ngôn ngữ và đối khớp từ vựng tiếng Việt nhằm đạt độ phủ truy xuất cao trên tài liệu STEM có ký hiệu toán, đồng thời ngăn mô hình ngôn ngữ nhỏ (4 tỷ tham số) gắn nhầm nhãn trích dẫn lên dữ kiện đề bài hoặc bịa nguồn?
-  \item \textbf{Vận hành đa phương thức trong giới hạn 6~GB VRAM:} Làm thế nào để thiết kế hàng đợi bất đồng bộ, quản lý nạp/giải phóng mô hình (\texttt{bge-m3} và \texttt{qwen3.5:4b-q4\_K\_M}) cùng xử lý ảnh đề bài và trích xuất hình giáo trình sao cho không tràn bộ nhớ VRAM, chịu lỗi khi ngắt kết nối và giữ độ trễ đáp ứng hợp lý?
-  \item \textbf{Tối ưu hóa pipeline so với tinh chỉnh LoRA/SFT:} Giữa tối ưu hóa kỹ thuật RAG/prompt và tinh chỉnh trọng số bằng phương pháp chưng cất chuỗi suy luận (\textit{reasoning distillation} + LoRA) trên mô hình 4B lượng tử hóa 4-bit, phương pháp nào cải thiện chất lượng câu trả lời và độ trễ tốt hơn, đồng thời những đánh đổi nào phát sinh trên các bài toán suy luận dài?
+  \item \textbf{Chưng cất suy luận và tinh chỉnh QLoRA cho SLM 4B:} Làm thế nào để chưng cất dấu vết lập luận (\textit{Chain-of-Thought}) và phong cách hướng dẫn Socratic từ mô hình thầy \texttt{DeepSeek-V4.1-Flash} qua bộ lọc chất lượng chặt chẽ (tách họ đề bài, khử lỗi toán học và ngưỡng độ dài phù hợp GPU 6~GB) rồi tinh chỉnh QLoRA trên \texttt{Qwen3.5-4B} mà vẫn bảo toàn tầng thị giác gốc?
+  \item \textbf{Kiểm soát trích dẫn, truy xuất và tài nguyên GPU cho SLM:} Làm thế nào để kết hợp truy xuất lai, các gói tối ưu hóa prompt/hậu kiểm (P0/P1) và luồng Vision OCR trên phần cứng giới hạn 6.144~MiB VRAM nhằm đạt tỷ lệ trích dẫn nguồn hợp lệ $\ge 90\%$, giữ tỷ lệ lộ đáp án bài tập ở mức $0\%$ và loại bỏ đột biến độ trễ đuôi?
+  \item \textbf{So sánh tinh chỉnh trọng số (SFT) với tối ưu hóa suy luận ở quy mô 4B và tích hợp demo:} Ở mô hình 4 tỷ tham số lượng tử hóa 4-bit, giữa tối ưu hóa tầng suy luận RAG/prompt (P0/P1) và tinh chỉnh QLoRA trên dữ liệu chưng cất SFT, hướng nào mang lại hiệu quả thực tế ổn định hơn, những thoái lui nào phát sinh ở chuỗi suy nghĩ \texttt{<think>}, và làm sao tích hợp lõi SLM đó thành một hệ thống demo web an toàn, bất đồng bộ?
 \end{enumerate}
 
-\subsection{Phạm vi và tiến trình phát triển dự án}
+\subsection{Phạm vi và tiến trình thực hiện}
 
-Hệ thống LearnStep được phát triển liên tục từ tháng 10/2026 đến tháng 12/2026 qua \textbf{95 commit} trên kho mã nguồn Git và \textbf{33 tệp migration} cơ sở dữ liệu PostgreSQL. Bảng~\ref{tab:project-timeline} tóm tắt các cột mốc chính trong vòng đời phát triển dự án.
+Nghiên cứu và phát triển được thực hiện liên tục từ tháng 10/2026 đến tháng 12/2026 qua \textbf{95 commit} và \textbf{33 tệp migration} cơ sở dữ liệu phục vụ cho cả lõi suy luận SLM và hệ thống demo mở rộng. Bảng~\ref{tab:project-timeline} tóm tắt các cột mốc phát triển chính.
 
 \begin{table}[H]
 \centering
-\caption{Các cột mốc phát triển chính của hệ thống LearnStep (10/2026--12/2026)}
+\caption{Các cột mốc nghiên cứu mô hình SLM và phát triển hệ thống demo mở rộng (10/2026--12/2026)}
 \label{tab:project-timeline}
 \begin{tabularx}{\textwidth}{L{2.8cm} L{4.2cm} Y}
 \toprule
-\textbf{Giai đoạn} & \textbf{Phân hệ trọng tâm} & \textbf{Kết quả kỹ thuật chính} \\
+\textbf{Giai đoạn} & \textbf{Trọng tâm thực hiện} & \textbf{Kết quả kỹ thuật chính} \\
 \midrule
-22/10--29/10/2026 & Nền tảng MVP và bảo mật CI/CD & Hoàn thiện xác thực SSR, RLS/RPC, hàng đợi PGMQ, kho tài liệu cá nhân, RAG Ollama + Qdrant, chế độ dự phòng OpenRouter, chuỗi ngày học (streak), nhóm học tập và thông báo. Thiết lập 5 quy trình CI/quét bảo mật tự động. \\
+22/10--29/10/2026 & Thiết lập lõi worker SLM và nền tảng demo & Hoàn thiện lõi truy xuất RAG cục bộ (\texttt{bge-m3} + \texttt{qwen3.5:4b-q4\_K\_M} + Qdrant), cơ chế Socratic, dự phòng OpenRouter, hàng đợi PGMQ và khung demo web Next.js/Supabase (auth, RLS/RPC, nhóm học, streak). \\
 \addlinespace
-30/10--16/11/2026 & Kho tài liệu chung, lộ trình học và OCR & Bổ sung phân quyền \texttt{content\_manager}, trang quản lý kho chung, tra cứu kho chung tự động, chế độ tìm kiếm web/nghiên cứu, kế hoạch học tập và trình đọc văn bản OCR/PDF. \\
+30/10--16/11/2026 & Mở rộng tri thức, OCR và Search Engine cho SLM & Bổ sung tra cứu kho chung, mở rộng tìm kiếm web/học thuật đa nguồn (SearXNG, Wikipedia, Crossref, OpenAlex), trình đọc PDF/OCR và tích hợp phân hệ quản trị nội dung. \\
 \addlinespace
-19/11--28/11/2026 & Trải nghiệm hội thoại, ảnh đề bài và tối ưu R2/GPU & Hỗ trợ ảnh/cảm xúc nhóm học, dừng/xóa chat, bộ nhớ hội thoại đa lượt, luồng suy luận (\textit{thinking stream}), RBAC quản trị, lộ trình học 8 chương, chuyển lưu trữ sang Cloudflare R2 với chốt chặn 90\%, và lưu ảnh đề bài dạng gốc. \\
+19/11--28/11/2026 & Tối ưu suy luận 6~GB VRAM, Vision OCR và bộ nhớ hội thoại & Hỗ trợ ảnh đề bài định dạng gốc (Vision OCR 0-swap), bộ nhớ hội thoại 24 lượt, luồng stream \texttt{<think>}, tối ưu hóa P0/P1 cho SLM, lưu trữ Cloudflare R2 chốt chặn 90\% và lộ trình học 8 chương. \\
 \addlinespace
-29/11--12/12/2026 & Học liệu tương tác, hình minh họa, ôn tập và SFT & Bổ sung trích xuất hình minh họa từ giáo trình PDF, thẻ ghi nhớ Leitner, sinh thẻ/đề luyện tập bằng AI, bảng lật thẻ thống nhất, sửa lỗi hiển thị LaTeX, cùng chuỗi thực nghiệm benchmark và tinh chỉnh \texttt{Qwen3.5-4B}. \\
+29/11--12/12/2026 & Chưng cất DeepSeek, QLoRA SFT v2 và hoàn thiện demo & Thực hiện chưng cất hai giai đoạn từ \texttt{DeepSeek-V4.1-Flash} (4.588 GĐ1; 1.557 $\rightarrow$ 1.100 mẫu GĐ2), huấn luyện QLoRA \texttt{qwen3.5:4b-learnstep} GGUF, chạy benchmark 30 ca / smoke tests / held-out và hoàn thiện trích hình PDF, thẻ Leitner trên demo. \\
 \bottomrule
 \end{tabularx}
 \end{table}
