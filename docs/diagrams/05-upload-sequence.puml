@@ -5,24 +5,28 @@ actor "Người học" as U
 participant "Browser" as B
 participant "Next.js API" as A
 database "PostgreSQL\nRPC + PGMQ" as D
-participant "Supabase Storage" as S
-participant "Python worker" as W
-participant "Model adapter" as M
+participant "Cloudflare R2\n(hoặc Supabase)" as S
+participant "Python worker\n(Worker + MinerU)" as W
+participant "Model / OCR\n(Ollama / Vision)" as M
 participant "Qdrant" as Q
-U -> B : Chọn file PDF/DOCX
+U -> B : Chọn PDF/DOCX (<=20 MB) hoặc Ảnh câu hỏi (<=3 MB)
 B -> A : POST upload-intent(name, size, subject, key)
-A -> D : app_upload_intent / session đã xác thực
-D --> A : document với storage_path (quota hợp lệ)
-A -> S : createSignedUploadUrl (service role, no upsert)
-S --> A : token + signed upload URL
-A --> B : 201 / document + upload
-B -> S : Upload file trực tiếp
+opt Nếu là Ảnh câu hỏi
+ A -> D : app_ocr_available() (heartbeat learnstep-mineru)
+ D --> A : true (hoặc 503 nếu OCR offline)
+end
+A -> D : app_upload_intent(p_provider='r2', ...)\nKiểm tra quota user (20 doc) + quota R2 (9 GB)
+D --> A : document với storage_path và storage_provider
+A -> A : createR2SignedUploadUrl (SigV4, 1h)\nhoặc Supabase createSignedUploadUrl
+A --> B : 201 / document + upload URL
+B -> S : PUT file trực tiếp
 S --> B : Upload thành công
 B -> A : POST documents/{id}/complete(key)
-A -> S : info(storage_path)
-S --> A : size / MIME
-alt File thiếu hoặc metadata không khớp
- A --> B : 400 / không enqueue
+A -> D : app_consume_storage_op('class_b', 1)
+A -> S : headR2Object / info(storage_path)
+S --> A : size / Content-Type
+alt File thiếu, vượt quota R2 hoặc metadata không khớp
+ A --> B : 400 / 429 / 507 (không enqueue)
 else Metadata hợp lệ
  A -> D : app_enqueue_document(complete, key)
  activate D
@@ -31,28 +35,39 @@ else Metadata hợp lệ
  deactivate D
  A --> B : 202 Accepted
  par Xử lý bất đồng bộ của worker
- W -> D : pgmq.read + claim / lease_token
- D --> W : ingest job
- W -> D : guard + status=processing
- W -> S : GET object bằng service role
- S --> W : File bytes
- W -> W : Kiểm tra file; extract; chunk_sections
- W -> Q : Xóa namespace cũ / partial vectors
- loop Từng batch chunks
-  W -> M : embed(texts)
-  M --> W : Vectors
-  W -> Q : upsert(points)
-  Q --> W : acknowledged
- end
- W -> D : Transaction: guard lease, owner, version;\nlưu chunks; ready; finish + archive queue
- D --> W : Commit / trigger thông báo
+  W -> D : pgmq.read + claim / lease_token
+  D --> W : ingest job
+  W -> D : guard + status=processing
+  W -> S : GET object bytes (R2 SigV4 / Supabase)
+  S --> W : File bytes
+  alt Ảnh câu hỏi (PNG/JPG/WebP hoặc PDF 1 trang)
+   W -> M : Qwen3.5 Vision OCR (T=0) hoặc fallback MinerU
+   M --> W : Nội dung văn bản và công thức nhận dạng
+   W -> W : chunk_sections (không nhúng Qdrant)
+  else Tài liệu học tập (PDF/DOCX)
+   W -> W : extract (PyMuPDF / python-docx;\nfallback MinerU nếu là PDF scan)
+   W -> W : chunk_sections + xóa vector cũ
+   loop Từng batch 8 chunks
+    W -> M : embed(texts) qua BGE-M3 / OpenRouter
+    M --> W : Vectors 1024d
+    W -> Q : upsert(points)
+    Q --> W : acknowledged
+   end
+   opt Tài liệu PDF có hình minh họa SGK
+    W -> W : figures.extract_pdf_figures (embedded/snapshot)
+    W -> M : embed(captions)
+    W -> S : upload hình lên R2 (figures/{doc_id}/...)
+   end
+  end
+  W -> D : Transaction: guard lease, owner, version;\nlưu document_chunks + document_figures;\nstatus=ready + finish + archive queue
+  D --> W : Commit / trigger thông báo
  else Browser polling trong khi chờ hoặc chạy
- loop Chưa kết thúc job
-  B -> A : GET documents / jobs/{id}
-  A -> D : SELECT theo session / RLS
-  D --> A : status, error
-  A --> B : JSON
- end
+  loop Chưa kết thúc job
+   B -> A : GET documents / jobs/{id}
+   A -> D : SELECT theo session / RLS
+   D --> A : status, error
+   A --> B : JSON
+  end
  end
 end
 @enduml

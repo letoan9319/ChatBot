@@ -3,21 +3,25 @@
 left to right direction
 rectangle "Next.js API" as API
 rectangle "Python worker" as W
-database "PostgreSQL\nNguồn dữ liệu chuẩn" as DB {
- rectangle "documents\nid, user_id, storage_path,\nindex_version, embedding_profile,\nvector_collection" as D
- rectangle "document_chunks\nid, document_id, user_id,\nindex_version, content" as C
+database "PostgreSQL\nNguồn dữ liệu chuẩn và quota" as DB {
+ rectangle "public.documents\nid, user_id, storage_provider,\nstorage_path, index_version,\nembedding_profile, vector_collection" as D
+ rectangle "public.document_chunks\nid, document_id, user_id,\nindex_version, content" as C
+ rectangle "public.document_figures\nid, document_id, page, kind,\nstorage_provider, storage_path,\nembedding real[]" as F
+ rectangle "app_private.storage_quota_limits\n& storage_usage_monthly\n(Giới hạn 9 GB, 900k A, 9M B)" as Q_CAP
 }
-rectangle "Object storage\nSupabase Storage" as storage {
- artifact "documents (private)\n<user_uuid>/<document_uuid>.pdf hoặc .docx" as O
+rectangle "Cloudflare R2 (chính)\n+ Supabase Storage (legacy)" as storage {
+ artifact "File gốc tài liệu & ảnh câu hỏi\n<user_uuid>/<doc_uuid>.pdf|docx|png|jpg|webp" as O
+ artifact "Hình minh họa tách từ PDF\nfigures/<doc_uuid>/<fig_uuid>.png|jpg" as OF
 }
-database "Vector database\nQdrant collection" as vector {
- rectangle "Point\nid = chunk.id\npayload: user_id, document_id,\nchunk_id, index_version" as V
+database "Vector database\nQdrant Cloud (study_bge_m3_v1)" as vector {
+ rectangle "Point (1024d BGE-M3)\nid = chunk.id\npayload: user_id, document_id,\nchunk_id, index_version" as V
 }
-API --> DB : RLS / RPC
-API --> storage : Ký URL sau kiểm tra quyền
-W --> DB : SQL / xác minh dữ liệu chuẩn
-W --> storage : Đọc / xóa object
-W --> vector : upsert / search / delete
-D ..> O : storage_path / locator logic
+API --> DB : RLS / RPC + consume_storage_op
+API --> storage : Ký URL SigV4 R2 / Supabase sau kiểm tra quyền
+W --> DB : SQL / xác minh dữ liệu chuẩn và ghi chunks/figures
+W --> storage : Đọc tệp gốc / upload figures / xóa object
+W --> vector : upsert / dense search / delete
+D ..> O : storage_provider + storage_path
+F ..> OF : storage_provider + storage_path
 C ..> V : chunk.id / locator logic
 @enduml

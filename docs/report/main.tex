@@ -1,0 +1,203 @@
+% !TEX program = xelatex
+% Bao cao hoc phan Du an - LearnStep
+% Tuong thich Overleaf voi XeLaTeX (khuyen nghi) va pdfLaTeX.
+
+\documentclass[12pt,a4paper]{article}
+
+% =====================================================================
+% THONG TIN TRANG BIA (Sinh vien dien hoac chinh sua truc tiep tai day)
+% =====================================================================
+\newcommand{\TenTruong}{ĐẠI HỌC QUỐC GIA HÀ NỘI}
+\newcommand{\TenKhoaTruong}{TRƯỜNG ĐẠI HỌC CÔNG NGHỆ}
+\newcommand{\LoaiBaoCao}{BÁO CÁO HỌC PHẦN\\DỰ ÁN}
+\newcommand{\TenDeTai}{XÂY DỰNG HỆ THỐNG TRỢ GIẢNG AI TIẾNG VIỆT HỖ TRỢ HỌC TẬP CÁC MÔN ĐẠI CƯƠNG (LEARNSTEP)}
+\newcommand{\TenDeTaiThuong}{Xây dựng hệ thống trợ giảng AI tiếng Việt hỗ trợ học tập các môn đại cương (LearnStep)}
+\newcommand{\GiangVienHuongDan}{TS. Bùi Ngọc Thăng}
+\newcommand{\HoTenSVMot}{Lê Toàn}
+\newcommand{\MaSVMot}{24022466}
+\newcommand{\LopSVMot}{K69A-AI2}
+\newcommand{\HoTenSVHai}{Trần Đức Thịnh}
+\newcommand{\MaSVHai}{24022467}
+\newcommand{\LopSVHai}{K69A-AI3}
+\newcommand{\DiaDiemNam}{Hà Nội, ngày \ldots, tháng \ldots, năm 20\ldots}
+
+% =====================================================================
+% GOI HO TRO DA ENGINE TIENG VIET (XeLaTeX / LuaLaTeX / pdfLaTeX)
+% =====================================================================
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+  \IfFontExistsTF{TeX Gyre Termes}{\setmainfont{TeX Gyre Termes}}{\setmainfont{Times New Roman}}
+  \IfFontExistsTF{TeX Gyre Heros}{\setsansfont{TeX Gyre Heros}}{\setsansfont{Arial}}
+  \IfFontExistsTF{DejaVu Sans Mono}{\setmonofont{DejaVu Sans Mono}[Scale=0.84]}{\setmonofont{Consolas}[Scale=0.88]}
+\fi
+\usepackage[vietnamese]{babel}
+
+% =====================================================================
+% BO CUC TRANG, TOAN HOC, HINH ANH, BANG BIEU VA LIEN KET
+% =====================================================================
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=3.0cm,right=2.5cm]{geometry}
+\usepackage{setspace}
+\onehalfspacing
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usepackage[most]{tcolorbox}
+\usepackage{titlesec}
+\usepackage{tocloft}
+\usepackage{caption}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% =====================================================================
+% CAU HINH TIEU DE, MUC LUC VA DANH SACH HINH/BANG
+% =====================================================================
+\AtBeginDocument{%
+  \renewcommand{\contentsname}{MỤC LỤC}%
+  \renewcommand{\listfigurename}{DANH SÁCH HÌNH ẢNH}%
+  \renewcommand{\listtablename}{DANH SÁCH BẢNG}%
+  \renewcommand{\figurename}{Hình}%
+  \renewcommand{\tablename}{Bảng}%
+  \renewcommand{\refname}{TÀI LIỆU THAM KHẢO}%
+}
+
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection.}{0.55em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection.}{0.5em}{}
+\titleformat{\subsubsection}{\normalfont\normalsize\bfseries}{\thesubsubsection.}{0.45em}{}
+\titlespacing*{\section}{0pt}{16pt}{8pt}
+\titlespacing*{\subsection}{0pt}{12pt}{6pt}
+\titlespacing*{\subsubsection}{0pt}{10pt}{4pt}
+
+% Dinh dang Muc luc giong mau UET-VNU (co dau cham dan cho ca cap section)
+\renewcommand{\cfttoctitlefont}{\Large\bfseries}
+\renewcommand{\cftloftitlefont}{\Large\bfseries}
+\renewcommand{\cftlottitlefont}{\Large\bfseries}
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+\renewcommand{\cftsecaftersnum}{.}
+\renewcommand{\cftsubsecaftersnum}{.}
+\renewcommand{\cftsubsubsecaftersnum}{.}
+\setlength{\cftsecnumwidth}{2.0em}
+\setlength{\cftsubsecnumwidth}{2.8em}
+\setlength{\cftsubsubsecnumwidth}{3.7em}
+\setlength{\cftbeforesecskip}{4pt}
+
+% Can le bang va chu thich hinh/bang
+\captionsetup{font=small,labelfont=bf,justification=centering}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% Khong tu dong tach dong giua doan van kho chiu
+\setlength{\parindent}{1.0cm}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2.5em}
+\setlist[itemize]{topsep=4pt,itemsep=2pt,parsep=2pt}
+\setlist[enumerate]{topsep=4pt,itemsep=2pt,parsep=2pt}
+
+% =====================================================================
+% MACRO KHUNG CHO ANH CHUP MAN HINH GIAO DIEN (UI SCREENSHOTS)
+% =====================================================================
+% Cach thay bang anh that:
+%   1. Dat file anh vao thu muc figures/screenshots/<ten-file>
+%   2. Trong dinh nghia macro hoac tai tung figure, thay khoi tcolorbox bang:
+%      \includegraphics[width=\linewidth]{figures/screenshots/<ten-file>}
+\definecolor{placeholderbg}{RGB}{248,250,252}
+\definecolor{placeholderborder}{RGB}{100,116,139}
+\definecolor{placeholderaccent}{RGB}{30,58,138}
+
+\newcommand{\screenshotplaceholder}[5][0.94\linewidth]{%
+  \begin{figure}[H]
+    \centering
+    \begin{tcolorbox}[
+      center,
+      width=#1,
+      colback=placeholderbg,
+      colframe=placeholderbg,
+      arc=3pt,
+      boxrule=0pt,
+      enhanced,
+      borderline={1pt}{0pt}{placeholderborder,dashed},
+      top=14pt,
+      bottom=14pt,
+      left=14pt,
+      right=14pt
+    ]
+      \centering
+      \vspace{1.2cm}
+      {\bfseries\color{placeholderaccent}[KHUNG CHỜ ẢNH CHỤP MÀN HÌNH GIAO DIỆN]}\\[0.35cm]
+      {\small\textbf{Tên tệp gợi ý:} \texttt{figures/screenshots/#2}}\\[0.25cm]
+      {\small #4}\\[0.25cm]
+      {\footnotesize\color{gray}Khi chèn ảnh thật, thay khung này bằng \texttt{\textbackslash includegraphics[width=\textbackslash linewidth]\{figures/screenshots/#2\}}}
+      \vspace{1.2cm}
+    \end{tcolorbox}
+    \caption{#3}
+    \label{#5}
+  \end{figure}%
+}
+
+% =====================================================================
+% HEADER / FOOTER
+% =====================================================================
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0pt}%
+}
+\pagestyle{plain}
+
+% =====================================================================
+% NOI DUNG TAI LIEU
+% =====================================================================
+\begin{document}
+
+% Trang bia, Trang nhan xet, Loi cam on, Tong quan
+\input{chapters/00-frontmatter}
+
+% Muc luc, Danh sach hinh anh, Danh sach bang
+\newpage
+\tableofcontents
+
+\newpage
+\phantomsection
+\addcontentsline{toc}{section}{DANH SÁCH HÌNH ẢNH}
+\listoffigures
+
+\newpage
+\phantomsection
+\addcontentsline{toc}{section}{DANH SÁCH BẢNG}
+\listoftables
+
+% Cac chuong noi dung chinh
+\newpage
+\input{chapters/01-gioi-thieu}
+
+\newpage
+\input{chapters/02-co-so-ly-thuyet}
+
+\newpage
+\input{chapters/03-thiet-ke-va-trien-khai}
+
+\newpage
+\input{chapters/04-thuc-nghiem-va-danh-gia}
+
+\newpage
+\input{chapters/05-ket-luan}
+
+\input{chapters/99-tai-lieu-tham-khao}
+
+\end{document}

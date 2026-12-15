@@ -4,36 +4,52 @@ left to right direction
 node "Thiết bị người học" as device {
  artifact "Trình duyệt\nReact UI + Supabase browser client" as browser
 }
-node "Vercel\nMôi trường triển khai web theo cấu hình" as vercel {
- artifact "Next.js web + API routes" as web
+node "Vercel (Web & API)" as vercel {
+ artifact "Next.js web + API routes\n(Học tập, Lộ trình, Tự học, /admin)" as web
+}
+node "Cloudflare R2 (Storage chính)" as r2 {
+ artifact "Bucket documents (private)\nPDF / DOCX / Ảnh câu hỏi / Figures\nGiới hạn 90% free tier (9 GB, 900k A, 9M B)" as r2bucket
 }
 node "Supabase project" as supa {
  node "Auth service" as auth
- node "PostgREST service\nData API và RPC" as rest
- node "Storage service" as storage {
-  artifact "Bucket documents (private)\nPDF / DOCX" as files
- }
+ node "PostgREST + RPC" as rest
+ node "Storage (Legacy/Fallback)" as storage
  node "PostgreSQL server" as pg {
-  database "auth / public / storage metadata" as db
-  artifact "PGMQ extension\nQueue study_jobs" as queue
+  database "21 public + 6 app_private\n+ auth / storage metadata" as db
+  artifact "PGMQ study_jobs" as queue
  }
 }
-node "Máy chạy worker" as machine {
- artifact "Python process\nstudy_worker.main" as worker
- node "Ollama process\n127.0.0.1:11434\nNếu AI_PROVIDER=ollama" as ollama
+node "Máy chạy worker (Local Host)" as machine {
+ artifact "Python worker\nstudy_worker.main" as worker
+ node "Ollama 127.0.0.1:11434" as ollama {
+  artifact "bge-m3 (1024d)\nqwen3.5:4b-learnstep / q4_K_M" as ollamamodels
+ }
+ artifact "MinerU OCR (learnstep-mineru)" as mineru
+ artifact "SearXNG 127.0.0.1:8888" as searxng
 }
-node "Qdrant Cloud" as qdrant
-node "OpenRouter API\nTùy cấu hình provider / fallback" as remote
-browser --> web : HTTPS / giao diện và API
-browser --> auth : HTTPS / đăng nhập, session
-browser --> storage : HTTPS / upload và đọc bằng signed URL
+node "Dịch vụ AI & Vector đám mây" as cloud_ai {
+ node "Qdrant Cloud\nstudy_bge_m3_v1" as qdrant
+ node "Deploy.com API\nDeepSeek-V4.1-Flash\n(Chat & Teacher)" as deploy
+ node "OpenRouter API\nFallback chat / rerank" as remote
+ node "Crossref, OpenAlex & Wikipedia\nTìm kiếm học thuật & Wikimedia" as academic
+}
+browser --> web : HTTPS / UI & API
+browser --> auth : HTTPS / đăng nhập
+browser --> r2 : HTTPS SigV4 / upload & đọc
+browser ..> storage : HTTPS / legacy signed URL
 web --> auth : HTTPS / getUser
-web --> rest : HTTPS / session JWT, bảng và RPC
-rest --> db : SQL / RLS và transaction
-web --> storage : HTTPS / metadata và ký URL
-worker --> pg : PostgreSQL SSL / SQL, PGMQ, advisory lock
-worker --> storage : HTTPS / tải và xóa object
-worker --> qdrant : HTTPS / index và retrieval
-worker --> ollama : HTTP localhost / embed, chat
-worker --> remote : HTTPS / embed, chat, rerank tùy chế độ
+web --> rest : HTTPS / JWT & RPC
+rest --> db : SQL / RLS & RPC
+web --> r2 : HTTPS / ký SigV4 URL
+web ..> storage : HTTPS / legacy URL
+worker --> pg : PostgreSQL SSL / SQL, PGMQ, lock
+worker --> r2 : S3 API / tệp gốc & figures
+worker ..> storage : HTTPS / legacy delete
+worker --> ollama : localhost / embed, chat, vision
+worker --> mineru : Local CLI / OCR PDF scan
+worker --> searxng : localhost / web search
+worker --> qdrant : HTTPS / dense index & search
+worker --> deploy : HTTPS / DeepSeek chat
+worker --> remote : HTTPS / fallback & rerank
+worker --> academic : HTTPS / DOI & reference
 @enduml

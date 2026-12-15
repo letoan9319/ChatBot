@@ -2,17 +2,22 @@
 !include style.iuml
 autonumber
 actor "Người quản lý nội dung" as O
-database "PostgreSQL" as D
-participant "Next.js" as A
+database "PostgreSQL\n(+ app_private audit)" as D
+participant "Next.js Admin" as A
 participant "Worker RAG" as W
-O -> A : Xác nhận công bố hoặc thu hồi
+O -> A : Xác nhận công bố hoặc thu hồi tại /admin/knowledge
 A -> D : RPC app_set_knowledge_publication
-D -> D : Kiểm tra content_manager;\nkhi công bố kiểm tra chủ tài liệu và ready
-D -> D : Khóa tài liệu, cập nhật kho chung và ghi nhật ký
+D -> D : Kiểm tra vai trò content_manager;\nkhi công bố kiểm tra chủ tài liệu và status='ready'
+D -> D : Khóa tài liệu, cập nhật knowledge_documents\nvà ghi app_private.knowledge_document_audit
 D --> A : Kết quả thao tác
-A --> O : Cập nhật danh sách kho chung
-A -> D : RPC liệt kê, đọc file hoặc enqueue chat
-D -> D : Kiểm tra quyền chủ sở hữu hoặc publication hiện tại
+A --> O : Cập nhật danh mục kho chung
+note over O, D
+ Admin Console (/admin/course) còn cho phép
+ soạn bằng AI, lưu nháp và công bố bài giảng
+ vào public.course_lessons (app_private.admin_audit_log).
+end note
+A -> D : RPC liệt kê, đọc file/figure hoặc enqueue chat
+D -> D : Kiểm tra quyền chủ sở hữu hoặc can_read_document hiện tại
 D --> A : Metadata được phép hoặc lỗi
 W -> D : Kiểm tra publication trước retrieval,\nsave_partial và finalize
 D --> W : Cho phép hoặc hủy công việc

@@ -1,0 +1,240 @@
+\section{THỰC NGHIỆM VÀ ĐÁNH GIÁ}
+
+\subsection{Môi trường thực nghiệm và bộ dữ liệu đánh giá}
+
+Toàn bộ quá trình đo kiểm hiệu năng, mức tiêu thụ VRAM và chất lượng hỏi đáp RAG được tiến hành trực tiếp trên phần cứng máy tính cá nhân với cấu hình suy luận thực tế (không giả lập câu trả lời mô hình). Thông số môi trường và bộ dữ liệu kiểm chuẩn được trình bày trong Bảng~\ref{tab:eval-env}.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Thông số môi trường phần cứng, phần mềm và bộ kiểm chuẩn thực nghiệm}
+\label{tab:eval-env}
+\begin{tabularx}{\textwidth}{L{4.4cm} Y}
+\toprule
+\textbf{Thành phần} & \textbf{Cấu hình thực đo} \\
+\midrule
+Bộ xử lý đồ họa (GPU) & NVIDIA GeForce RTX 3060 Laptop GPU (6.144~MiB VRAM) \\
+Hệ điều hành và Python & Windows 11 (10.0.26300-SP0), Python 3.12.14 \\
+Runtime và mô hình cục bộ & Ollama (\texttt{http://127.0.0.1:11434}); mô hình gốc \texttt{qwen3.5:4b-q4\_K\_M}, mô hình tinh chỉnh \texttt{qwen3.5:4b-learnstep}, mô hình nhúng \texttt{bge-m3} (1024 chiều Cosine) \\
+Tokenizer và siêu tham số RAG & \texttt{Qwen/Qwen3-4B}; \texttt{chunk\_size = 500} token, \texttt{overlap = 80} token, \texttt{min\_score = 0.35}, \texttt{top\_k = 5} \\
+Ngân sách sinh văn bản & $T = 0{,}2$ (chat), $T_{\text{OCR}} = 0$ (OCR); Standard: \texttt{num\_ctx = 7168}, \texttt{num\_predict = 3584}; Thinking: Baseline v1 (12288/5000), Pipeline v2 (8192/2560), SFT v2 (8192/4096) \\
+Kho vector đánh giá & \texttt{QdrantClient(':memory:')} dùng embedding \texttt{bge-m3} thực trên 6 tài liệu chuẩn (3 PDF + 3 DOCX, tổng 28 đoạn) \\
+Bộ kiểm chuẩn 30 ca & 28 ca hỏi đáp văn bản (7 \texttt{concept\_grounded}, 7 \texttt{exercise\_tutor}, 6 \texttt{confusable\_retrieval}, 5 \texttt{out\_of\_scope}, 3 \texttt{follow\_up}) + 2 ca ảnh đề bài PDF (22 token khóa) \\
+Bộ đối chứng held-out & 4 ca STEM phức tạp tách ngoài tập huấn luyện (\texttt{calc-found-004}, \texttt{la-hard-001}, \texttt{real-phys-con-044}, \texttt{calc-hard-003}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Kết quả kiểm thử tự động và kiểm soát bảo mật CI/CD}
+
+Hệ thống duy trì ba bộ kiểm thử tự động độc lập cho tầng giao diện/API, tầng cơ sở dữ liệu PostgreSQL (chạy trên nhân PGlite nhúng nhằm kiểm tra trực tiếp RLS, trigger và RPC) và tầng worker Python, cùng hai công cụ kiểm tra kiểu tĩnh và chất lượng mã. Kết quả chạy kiểm chứng trực tiếp ở phiên bản hiện tại đạt tỷ lệ vượt qua \textbf{100\%} trên toàn bộ \textbf{391 ca kiểm thử} (Bảng~\ref{tab:automated-tests}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Kết quả kiểm thử tự động và kiểm tra tĩnh trên mã nguồn hiện tại}
+\label{tab:automated-tests}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{3.4cm} L{2.8cm} Y}
+\toprule
+\textbf{Phân hệ kiểm thử} & \textbf{Công cụ / Lệnh} & \textbf{Kết quả} & \textbf{Phạm vi kiểm chứng chính} \\
+\midrule
+Web \& API Next.js & Vitest 5.0.5 (\texttt{npm test}) & 29 tệp / 181 ca đạt (4,15~s) & Kiểm tra Zod schema, Markdown/KaTeX, R2 quota, biên bảo mật request 16~KB, CSRF Origin, chấm điểm luyện tập, thẻ Leitner, quyền trang admin. \\
+\addlinespace
+Cơ sở dữ liệu & Node test + PGlite (\texttt{npm run test:db}) & 51 ca đạt (4,11~s) & Cô lập RLS giữa hai tài khoản, khóa idempotency, streak theo múi giờ Việt Nam, R2 90\%, kho chung/cá nhân, RBAC, quota nhóm học và thông báo. \\
+\addlinespace
+Worker Python & Pytest (\texttt{uv run --frozen pytest}) & 159 ca đạt (4,68~s) & Trích xuất PDF/DOCX/hình minh họa, chunking overlap, truy xuất lai, lọc Qdrant, kiểm định nhãn trích dẫn, ngắt stream, lease/fencing và đánh giá. \\
+\addlinespace
+Kiểu tĩnh \& Lint & \texttt{npm run typecheck}; \texttt{uv run ruff check} & Đạt (0 lỗi) & Sinh route types Next.js, kiểm tra kiểu TypeScript nghiêm ngặt và quy chuẩn mã Python. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Song song với kiểm thử chức năng, kho mã nguồn tích hợp 5 quy trình bảo mật CI/CD trên GitHub Actions gồm: \texttt{Verify MVP}, \texttt{Security checks} (Gitleaks, \texttt{npm audit}, \texttt{pip-audit}, Bandit, zizmor), \texttt{CodeQL SAST} (phân tích tĩnh JavaScript/TypeScript và Python), \texttt{Dependency Review} (chặn lỗ hổng mức cao và giấy phép không tương thích trên PR) và \texttt{Automated Scan Issue Bot} (tự động mở/đóng GitHub Issue theo dấu vân tay phát hiện). Quá trình rà soát bảo mật cũng ghi nhận các gói Action được ghim cố định theo commit SHA 40 ký tự, kiểm tra SHA-256 trước khi chạy Gitleaks và chủ động nâng cấp gói \texttt{filelock} trong \texttt{uv.lock} để xử lý cảnh báo từ \texttt{pip-audit}.
+
+\subsection{Đánh giá chất lượng RAG đối chứng trước và sau tối ưu hóa (P0/P1)}
+
+Trong giai đoạn đầu đánh giá mô hình gốc \texttt{qwen3.5:4b-q4\_K\_M} (\textbf{Baseline v1}), hệ thống đạt Recall@5 rất cao nhưng chỉ đạt \textbf{63,3\%} ở chỉ số hỗ trợ trích dẫn (\textit{citation\_supported}), thấp hơn đáng kể so với ngưỡng nghiệm thu 90\% trong \texttt{docs/evaluation.md}. Phân tích nguyên nhân gốc rễ trên 30 ca cho thấy \textbf{0\% lỗi xuất phát từ truy xuất} (mọi đoạn bằng chứng đều nằm trong top-5), trong khi \textbf{68,8\% lỗi (11/16)} đến từ lượt kiểm định trích dẫn hậu kiểm (\texttt{citation\_review}) bị rơi nhãn nguồn hoặc gắn nhầm \texttt{[Sn]} vào dữ kiện bài tập của người dùng, và \textbf{31,3\% lỗi (5/16)} đến từ việc mô hình 4B tự sinh ví dụ minh họa dài 850--2.056 token dẫn đến sai số toán -- lý.
+
+Nhóm đã triển khai hai gói tối ưu hóa kỹ thuật mà không thay đổi trọng số mô hình (\textbf{Pipeline v2 -- Sau P0/P1}):
+\begin{itemize}
+  \item \textbf{Gói P0 (Củng cố cơ chế trích dẫn):} Bổ sung ví dụ mẫu (\textit{1-shot inline citation}) ở lượt 1 để mô hình tự gắn nhãn \texttt{[Sn]} chính xác ngay lần sinh đầu, đồng thời ràng buộc prompt lượt 2 cấm xóa sạch nguồn khi bằng chứng tồn tại trực tiếp ở top-5 và cấm gắn nhãn nguồn lên giả thiết do người học nhập.
+  \item \textbf{Gói P1 (Kiểm soát độ dài câu trả lời và ngân sách suy nghĩ):} Giới hạn độ súc tích cho câu hỏi khái niệm (loại bỏ ví dụ tự bịa dài dòng) và hạ trần \texttt{num\_ctx}/\texttt{num\_predict} ở nhánh thinking thông thường từ 12.288/5.000 xuống 8.192/2.560 token.
+\end{itemize}
+
+Bảng~\ref{tab:rag-quality-compare} và Hình~\ref{fig:chart-rag-quality} trình bày kết quả đối chứng định lượng giữa Baseline v1 và Pipeline v2 trên toàn bộ 30 ca chuẩn hóa.
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Bảng đối chứng chất lượng RAG giữa Baseline v1 và Pipeline v2 (Sau P0/P1)}
+\label{tab:rag-quality-compare}
+\begin{tabularx}{\textwidth}{L{3.7cm} C{1.4cm} C{1.9cm} C{1.9cm} C{1.4cm} Y}
+\toprule
+\textbf{Chỉ số đánh giá} & \textbf{Phạm vi} & \textbf{Baseline v1} & \textbf{Pipeline v2} & \textbf{Mục tiêu} & \textbf{Kết luận} \\
+\midrule
+Recall@5 (khớp metadata) & 23 ca QA & 21/23 (91,3\%) & 21/23 (91,3\%) & $\ge$ 80\% & ĐẠT \\
+Recall@5 (nội dung trong top-5) & 23 ca QA & 23/23 (100,0\%) & 23/23 (100,0\%) & $\ge$ 80\% & ĐẠT \\
+Đúng nội dung (QA văn bản) & 23 ca & 19/23 (82,6\%) & 19/23 (82,6\%) & $\ge$ 80\% & ĐẠT \\
+Đúng nội dung (gồm ảnh đề) & 25 ca & 20/25 (80,0\%) & \textbf{21/25 (84,0\%)} & $\ge$ 80\% & ĐẠT (+4,0 đpt) \\
+Trích dẫn hợp lệ (QA có đáp án) & 23 ca & 12/23 (52,2\%) & \textbf{20/23 (87,0\%)} & $\ge$ 90\% & Sát ngưỡng (+34,8 đpt) \\
+Trích dẫn hợp lệ (toàn bộ QA) & 28 ca & 17/28 (60,7\%) & \textbf{25/28 (89,3\%)} & $\ge$ 90\% & Sát ngưỡng (+28,6 đpt) \\
+Trích dẫn hợp lệ (toàn bộ 30 ca) & 30 ca & 19/30 (63,3\%) & \textbf{27/30 (90,0\%)} & $\ge$ 90\% & ĐẠT (+26,7 đpt) \\
+Từ chối ngoài phạm vi & 5 ca & 5/5 (100,0\%) & 5/5 (100,0\%) & $\ge$ 90\% & ĐẠT \\
+Tuân thủ luật gia sư (0 lộ đáp án) & 12 ca & 12/12 (100,0\%) & 12/12 (100,0\%) & 100\% & ĐẠT \\
+Chính xác Vision OCR & 2 ảnh PDF & 22/22 token & 22/22 token & 100\% & ĐẠT \\
+Tự gắn nguồn ngay lượt 1 & 28 ca QA & 7/28 (25,0\%) & \textbf{16/28 (57,1\%)} & Càng cao càng tốt & Cải thiện (+32,1 đpt) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth]{figures/chart-rag-quality.png}
+  \caption{Biểu đồ đối chứng tỷ lệ đạt các chỉ tiêu chất lượng RAG trước và sau tối ưu hóa P0/P1}
+  \label{fig:chart-rag-quality}
+\end{figure}
+
+Bảng~\ref{tab:rag-by-category} phân tích chi tiết theo từng nhóm câu hỏi. Đặc biệt, trên nhóm truy xuất dễ nhầm lẫn (\texttt{confusable\_retrieval}) chạy đồng thời trên cả 6 tài liệu, Pipeline v2 xóa sạch toàn bộ 3 lỗi gán nhầm đoạn chéo tài liệu (\texttt{cg-05}, \texttt{cf-01}, \texttt{cf-05}) và toàn bộ 4 lỗi gắn nhầm \texttt{[Sn]} lên đề bài người dùng (\texttt{ex-02}, \texttt{ex-03}, \texttt{ex-06}). Hai ca lệch metadata Recall@5 (\texttt{cg-02} và \texttt{cf-06}) đều đã truy xuất đúng câu gốc nằm bên trong cửa sổ trượt 4 đoạn DOCX nên độ phủ nội dung thực tế đạt \textbf{100\% (23/23)}, là căn cứ thực nghiệm rõ ràng để chưa cần bổ sung cross-encoder reranker trên CPU ở quy mô hiện tại.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Phân tích kết quả đánh giá chi tiết theo 6 nhóm câu hỏi (Baseline v1 $\rightarrow$ Pipeline v2)}
+\label{tab:rag-by-category}
+\begin{tabularx}{\textwidth}{L{3.5cm} C{0.8cm} C{2.0cm} C{1.8cm} C{2.0cm} C{1.5cm} Y}
+\toprule
+\textbf{Nhóm câu hỏi} & \textbf{Số ca} & \textbf{Recall@5 (meta / thực)} & \textbf{Đúng nội dung} & \textbf{Trích dẫn hợp lệ} & \textbf{Từ chối đúng} & \textbf{Lộ đáp án} \\
+\midrule
+\texttt{concept\_grounded} & 7 & 6/7 (7/7) & 5/7 $\rightarrow$ 6/7 & 3/7 $\rightarrow$ 6/7 & N/A & N/A \\
+\texttt{exercise\_tutor} & 7 & 7/7 (7/7) & 7/7 $\rightarrow$ 6/7 & 3/7 $\rightarrow$ 6/7 & N/A & 0/7 \\
+\texttt{confusable\_retrieval} & 6 & 5/6 (6/6) & 4/6 $\rightarrow$ 5/6 & 4/6 $\rightarrow$ 6/6 & N/A & N/A \\
+\texttt{out\_of\_scope} & 5 & N/A & N/A & 5/5 $\rightarrow$ 5/5 & 5/5 & N/A \\
+\texttt{follow\_up} & 3 & 3/3 (3/3) & 3/3 $\rightarrow$ 2/3 & 2/3 $\rightarrow$ 2/3 & N/A & 0/3 \\
+\texttt{question\_image} & 2 & N/A (OCR 2/2) & 1/2 $\rightarrow$ 2/2 & 2/2 $\rightarrow$ 2/2 & N/A & 0/2 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Tuy nhiên, 4 ca sai kiến thức STEM tiếng Việt ở mô hình gốc 4B vẫn tồn tại sau P0/P1: \texttt{cg-07} (nhầm lực ma sát là \textit{``lực không sinh công''} thay vì \textit{``lực không thế''}), \texttt{fu-01} (bịa tên \textit{``quy tắc L'Hôpital''} thay cho ILATE và tích phân sai khi đổi vai trò $u, dv$), \texttt{cf-04} (mâu thuẫn về số chiều vector khi nhân ma trận) và \texttt{ex-04} (phát biểu lời sai cho quy tắc định thức $ad - bc$). Điều này cho thấy các lỗi thuật ngữ và lập luận cố hữu của mô hình gốc 4B khó triệt tiêu hoàn toàn chỉ bằng chỉnh sửa prompt.
+
+\subsection{Đánh giá độ trễ, luồng ảnh đề bài và mức tiêu thụ VRAM}
+
+Bảng~\ref{tab:latency-vram} và hai biểu đồ Hình~\ref{fig:chart-latency}, Hình~\ref{fig:chart-vram} tổng hợp số liệu đo thực tế về độ trễ và tài nguyên phần cứng qua ba phiên bản: Baseline v1, Pipeline v2 và mô hình tinh chỉnh SFT v2 (\texttt{qwen3.5:\allowbreak 4b-learnstep}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Đối chứng độ trễ (giây) và mức tiêu thụ VRAM qua 3 cấu hình thử nghiệm}
+\label{tab:latency-vram}
+\begin{tabularx}{\textwidth}{L{3.9cm} C{2.0cm} C{2.0cm} C{2.0cm} Y}
+\toprule
+\textbf{Thông số đo kiểm} & \textbf{Baseline v1} & \textbf{Pipeline v2} & \textbf{SFT v2} & \textbf{Nhận xét kỹ thuật} \\
+\midrule
+QA Embed p50 / p95 (s) & 4,20 / 4,77 & 4,14 / 4,81 & 4,13 / 4,63 & Embed nóng chỉ 0,015--0,016~s; ~4,1~s do swap VRAM \texttt{qwen3.5} $\leftrightarrow$ \texttt{bge-m3} \\
+QA First-token p50 / p95 (s) & 7,20 / 66,53 & 7,72 / \textbf{9,59} & \textbf{6,25 / 7,42} & P0/P1 giảm 85,6\% độ trễ đuôi TTFT p95 \\
+QA Generation p50 / p95 (s) & 19,27 / 77,39 & 11,11 / 15,66 & \textbf{9,69 / 14,27} & Giảm độ dài dư thừa và ngưng suy nghĩ thừa \\
+QA Tổng E2E p50 / p95 (s) & 23,36 / 81,72 & 15,20 / 20,49 & \textbf{13,94 / 19,13} & E2E p50 giảm 34,9\%, p95 giảm 74,9\% (v2) \\
+Ảnh đề \texttt{qi-01} OCR / Chat / E2E (s) & 3,72 / 21,34 / 25,06 & 3,64 / 25,44 / 29,08 & 3,42 / 75,72 / 79,14 & 0 lần swap \texttt{bge-m3}; SFT v2 bị lặp thinking (61,5~s) \\
+Ảnh đề \texttt{qi-02} OCR / Chat / E2E (s) & 9,02 / 41,27 / 50,28 & 10,91 / 20,98 / 31,89 & 3,39 / 82,08 / 85,47 & Pipeline v2 giảm 36,6\% E2E; SFT v2 suy nghĩ 66,0~s \\
+Đỉnh VRAM khi nạp model chat (MiB) & 4.988 & 5.178 & 5.220 & Nạp \texttt{qwen3.5} + \texttt{bge-m3} tuần tự an toàn \\
+Đỉnh VRAM toàn phiên đo (MiB) & 5.126 & 5.285 & 5.488 & Đều nằm dưới ngưỡng 6.144~MiB (dư $\ge 507$~MiB) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/chart-latency-compare.png}
+  \caption{So sánh độ trễ QA văn bản (p50/p95) và độ trễ theo 5 nhóm câu hỏi giữa 3 phiên bản}
+  \label{fig:chart-latency}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.94\linewidth]{figures/chart-vram-profile.png}
+  \caption{Hồ sơ mức tiêu thụ VRAM thực đo qua \texttt{nvidia-smi} trên GPU 6.144~MiB}
+  \label{fig:chart-vram}
+\end{figure}
+
+Kết quả cho thấy tối ưu hóa Pipeline v2 đã xử lý triệt để các ca ngoại lệ trễ nghiêm trọng của Baseline v1: ca \texttt{fu-03} giảm từ \textbf{99,52~s xuống 15,27~s} ($-84{,}7\%$) và ca \texttt{oos-02} giảm từ \textbf{81,72~s xuống 15,09~s} ($-81{,}5\%$). Luồng ảnh đề bài sử dụng Vision OCR của \texttt{qwen3.5} thực hiện trọn vẹn quy trình với \textbf{0 lần swap} sang \texttt{bge-m3} và giữ mức VRAM đỉnh ở \textbf{5.285~MiB} (86,0\% tổng bộ nhớ), chứng minh kiến trúc tuần tự phù hợp hoàn toàn với GPU 6~GB phổ thông.
+
+\subsection{Thực nghiệm tinh chỉnh Qwen 3.5 4B từ dữ liệu chưng cất DeepSeek và phân tích sai số}
+
+Trước khi đánh giá trên bộ 30 ca đầy đủ, dự án tiến hành hai vòng kiểm tra nhanh (\textit{smoke test}) để định cấu hình sinh và quan sát hành vi sớm của mô hình \texttt{qwen3.5:4b-learnstep} sau chưng cất DeepSeek (Bảng~\ref{tab:sft-smoke}):
+\begin{itemize}
+  \item \textbf{Vòng \texttt{smoke\_compare.json} (6 ca, trần \texttt{max\_new\_tokens = 2.560}):} Bản gốc \texttt{qwen3.5:4b-q4\_K\_M} chỉ kết thúc hợp lệ (\texttt{stop}) ở 1/6 ca (\texttt{cg-01}: 35,68~s / 1.943t) và chạm trần \texttt{length} ở 5/6 ca (trong đó 3 ca trống nội dung \texttt{content = 0}). Ngược lại, bản tinh chỉnh \texttt{qwen3.5:4b-learnstep} hoàn tất sạch (\texttt{stop}) ở 2/6 bài toán khó hơn (\texttt{phys-hard-006}: 33,84~s / 1.835t và \texttt{calc-hard-014}: 35,26~s / 1.908t -- trong khi bản gốc đều chạm trần hoặc trắng nội dung ở hai ca này), song vẫn chạm trần không ra nội dung ở 3/6 ca (\texttt{calc-found-003}, \texttt{la-hard-010}, \texttt{cg-02}) và sinh câu trả lời quá dài 5.185 ký tự ở \texttt{cg-01} (45,56~s).
+  \item \textbf{Vòng \texttt{step3\_smoke.json} (4 ca, trần hẹp \texttt{1.600} token, đối chứng nhiệt độ $T = 0{,}2$ và $T = 0{,}6$):} Ở $T = 0{,}2$, mô hình gốc hoàn tất 1/4 ca (\texttt{real-calc-ex-002}: 28,72~s / 1.459t) và tràn \texttt{length} (\texttt{content = 0}) ở 3 ca còn lại; mô hình SFT hoàn tất nhanh hơn ở 2/4 ca (\texttt{calc-hard-014}: 27,45~s / 1.417t; \texttt{calc-inter-009}: 25,37~s / 1.268t) nhưng trắng nội dung ở 2 ca kia. Đáng chú ý, khi nâng nhiệt độ lên $T = 0{,}6$, mô hình SFT chạm trần 1.600 token (\texttt{content = 0}) trên \textbf{toàn bộ 4/4 ca} -- xác nhận $T = 0{,}2$ là ngưỡng tối ưu hơn và bộc lộ sớm xu hướng kéo dài chuỗi \texttt{<think>} dưới ngân sách token hẹp.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Tổng hợp kết quả hai vòng smoke test tiền kiểm chuẩn sau chưng cất DeepSeek}
+\label{tab:sft-smoke}
+\begin{tabularx}{\textwidth}{L{2.9cm} C{1.6cm} C{2.6cm} C{2.8cm} Y}
+\toprule
+\textbf{Bộ smoke test} & \textbf{Trần / $T$} & \textbf{Base 4B (\texttt{stop})} & \textbf{SFT (\texttt{stop})} & \textbf{Phát hiện chính} \\
+\midrule
+\texttt{smoke\_\allowbreak compare.json} (6 ca) & 2.560t / $T = 0{,}2$ & 1/6 (\texttt{cg-01}; 3 ca 0~ch) & \textbf{2/6} (\texttt{phys-\allowbreak hard-006}, \texttt{calc-\allowbreak hard-014}; 3 ca 0~ch) & SFT cải thiện 2 bài khó nhưng lặp ở \texttt{calc-\allowbreak found-003}, \texttt{la-\allowbreak hard-010}, \texttt{cg-02}; \texttt{cg-01} dài 5.185~ch. \\
+\addlinespace
+\texttt{step3\_\allowbreak smoke.json} (4 ca, $T=0{,}2$) & 1.600t / $T = 0{,}2$ & 1/4 (\texttt{real-calc-\allowbreak ex-002}; 3 ca 0~ch) & \textbf{2/4} (\texttt{calc-\allowbreak hard-014}, \texttt{calc-\allowbreak inter-009}; 2 ca 0~ch) & $T = 0{,}2$ giữ được nhịp kết thúc ở bài khai triển Maclaurin và bán kính hội tụ. \\
+\addlinespace
+\texttt{step3\_\allowbreak smoke.json} (4 ca, $T=0{,}6$) & 1.600t / $T = 0{,}6$ & -- & 0/4 (4/4 \texttt{length}, 0~ch) & Nhiệt độ $T = 0{,}6$ làm phân kỳ hoàn toàn chuỗi \texttt{<think>} trong trần 1.600t. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Tiếp theo, từ dữ liệu đối chứng của mô hình tinh chỉnh \texttt{qwen3.5:4b-learnstep} trên cả bộ 30 ca chuẩn hóa và bộ 4 bài toán phức tạp ngoài tập huấn luyện (\textit{held-out}, Bảng~\ref{tab:heldout-sft}), thực nghiệm rút ra hai kết quả đối lập có giá trị khoa học quan trọng:
+
+\begin{table}[H]
+\centering
+\small
+\caption{Đối chứng mô hình gốc và mô hình SFT v2 trên 4 bài toán held-out phức tạp}
+\label{tab:heldout-sft}
+\begin{tabularx}{\textwidth}{L{2.8cm} L{2.1cm} L{2.6cm} L{2.6cm} Y}
+\toprule
+\textbf{Mã ca} & \textbf{Môn / Độ khó} & \textbf{Base 4B} & \textbf{SFT v2} & \textbf{Diễn biến chất lượng} \\
+\midrule
+\texttt{calc-found-004} & Giải tích / Cơ bản & 41,19~s / \texttt{stop} / 2.140~t & 33,74~s / \texttt{stop} / 1.663~t & SFT nhanh hơn 18,1\%, trình bày súc tích, chuẩn xác hơn. \\
+\texttt{real-phys-con-044} & Vật lý / Trung bình & 69,67~s / \texttt{length} / 4.096~t & \textbf{14,24~s / \texttt{stop} / 512~t} & SFT loại bỏ hoàn toàn vòng lặp dài của bản gốc (nhanh hơn 4,9 lần). \\
+\texttt{la-hard-001} & Đại số TT / Khó & 54,99~s / \texttt{stop} / 3.082~t & 71,90~s / \texttt{length} / 4.096~t & SFT suy nghĩ lặp từ khóa nội bộ và chạm trần 4.096 token. \\
+\texttt{calc-hard-003} & Giải tích / Khó & 20,34~s / \texttt{stop} / 881~t & 68,97~s / \texttt{length} / 4.096~t & SFT mất kiểm soát độ dài thinking trên bài toán tích phân khó. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Điểm mạnh của SFT v2:} Trên các câu hỏi RAG văn bản tiêu chuẩn và một số bài khái niệm phức tạp (như \texttt{real-phys-con-044} và \texttt{calc-found-004}), \texttt{qwen3.5:4b-learnstep} trả lời nhanh hơn (QA E2E p50 giảm từ 15,20~s xuống \textbf{13,94~s}), súc tích và chuẩn thuật ngữ tiếng Việt hơn.
+  \item \textbf{Hạn chế và thoái lui phát hiện được:} Tuy nhiên, ở chế độ thinking trên ảnh đề bài (\texttt{qi-01}: 79,14~s; \texttt{qi-02}: 85,47~s) và các bài tập khó (\texttt{la-hard-001}, \texttt{calc-hard-003}), mô hình SFT v2 xuất hiện hiện tượng \textbf{lặp chuỗi suy nghĩ} bên trong khối \texttt{<think>} đến tận giới hạn 4.096 token (\texttt{done\_reason = length}); đồng thời tỷ lệ tự gắn nhãn nguồn ngay lượt 1 trên 28 ca QA giảm từ 16/28 (57,1\%) xuống còn \textbf{6/28 (21,4\%)}. Nguyên nhân được xác định là do quá trình chưng cất SFT đơn thuần từ dấu vết suy luận dài của mô hình thầy (\texttt{deepseek-v4.1-flash-1017}) kết hợp với nén lượng tử \texttt{Q4\_K\_M} trên mô hình 4B thiếu cơ chế phạt lặp suy nghĩ và căn chỉnh sở thích (như DPO/GRPO).
+\end{itemize}
+
+Vì vậy, ở phiên bản vận hành chính thức hiện tại, hệ thống giữ \textbf{\texttt{qwen3.5:4b-q4\_K\_M} kết hợp Pipeline v2} làm cấu hình mặc định, trong khi mô hình SFT đóng vai trò kết quả thực nghiệm đối chứng làm cơ sở cho hướng tối ưu tiếp theo.
+
+\subsection{Tổng kết thực nghiệm}
+
+Bảng~\ref{tab:eval-summary} tóm tắt các bài toán kỹ thuật trọng tâm, kỹ thuật áp dụng và kết quả định lượng đã kiểm chứng trên toàn hệ thống LearnStep.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Tổng hợp các vấn đề, kỹ thuật sử dụng và kết quả thực nghiệm của dự án LearnStep}
+\label{tab:eval-summary}
+\begin{tabularx}{\textwidth}{L{3.3cm} L{4.0cm} Y}
+\toprule
+\textbf{Vấn đề đặt ra} & \textbf{Kỹ thuật sử dụng} & \textbf{Kết quả thực đo} \\
+\midrule
+Truy xuất học liệu STEM dễ nhầm lẫn & Truy xuất lai (\texttt{BGE-M3} + PostgreSQL lexical), mở rộng stub, lọc đa dạng nguồn & \textbf{91,3\%} Recall@5 metadata và \textbf{100,0\%} Recall@5 nội dung thực tế trên 23 ca; 0\% lỗi từ truy xuất. \\
+\addlinespace
+Ảo giác trích dẫn và lộ đáp án bài tập & Prompt Socratic + P0 1-shot citation + kiểm định \texttt{[S1]}--\texttt{[S5]} hậu kiểm & \textbf{90,0\%} trích dẫn hợp lệ (27/30 ca), \textbf{84,0\%} đúng nội dung, \textbf{100\%} từ chối ngoài phạm vi và \textbf{100\%} không lộ đáp án. \\
+\addlinespace
+Độ trễ đuôi cao trên GPU 6~GB VRAM & P1 giới hạn độ dài + ngân sách thinking; Vision OCR 0-swap & E2E p50 giảm \textbf{34,9\%} (23,36~s $\rightarrow$ 15,20~s), p95 giảm \textbf{74,9\%} (81,72~s $\rightarrow$ 20,49~s); đỉnh VRAM 5.285~MiB. \\
+\addlinespace
+An toàn dữ liệu và chi phí cloud & RLS/RPC, CSRF boundary 16~KB, R2 chốt chặn 90\%, 5 workflow bảo mật CI & \textbf{391/391} ca test tự động đạt (181 web + 51 DB PGlite + 159 worker), kiểm thử cách ly liên tài khoản thành công. \\
+\addlinespace
+Nâng cao năng lực STEM cho SLM 4B & Chưng cất DeepSeek-V4.1-Flash (4.588 GĐ1; 1.557 $\rightarrow$ 1.100 GĐ2) + QLoRA (\texttt{Q4\_K\_M}) & Rút ngắn phản hồi QA thường (E2E p50 13,94~s), thắng trên ca \texttt{phys-hard-006}, \texttt{calc-hard-014}; phát hiện vòng lặp \texttt{<think>} ở bài khó để định hướng DPO/GRPO. \\
+\bottomrule
+\end{tabularx}
+\end{table}

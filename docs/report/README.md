@@ -1,0 +1,57 @@
+# Bộ nguồn LaTeX Báo cáo Học phần Dự án — LearnStep
+
+Thư mục `docs/report/` chứa toàn bộ mã nguồn LaTeX, sơ đồ hệ thống và biểu đồ thực nghiệm sẵn sàng tải lên **Overleaf** (hoặc biên dịch cục bộ bằng TeX Live / MiKTeX) theo chuẩn mẫu báo cáo của Trường Đại học Công nghệ -- ĐHQGHN.
+
+## Cấu trúc thư mục
+
+- `main.tex`: Tệp gốc cấu hình trang, font tiếng Việt, bảng biểu, macro khung ảnh chụp màn hình và ghép toàn bộ các chương.
+- `chapters/00-frontmatter.tex`: Trang bìa khung viền đen, trang Ý kiến đánh giá, Lời cảm ơn và Tổng quan.
+- `chapters/01-gioi-thieu.tex`: Chương 1 -- Đặt vấn đề, mục tiêu, câu hỏi nghiên cứu và tiến trình phát triển.
+- `chapters/02-co-so-ly-thuyet.tex`: Chương 2 -- Cơ sở lý thuyết (SLM/GGUF, RAG lai, OCR/MinerU, PGMQ/RLS/R2, QLoRA/Reasoning Distillation, Leitner).
+- `chapters/03-thiet-ke-va-trien-khai.tex`: Chương 3 -- Kiến trúc triển khai, lược đồ DB/bảo mật, pipeline tài liệu/hình minh họa, pipeline RAG Socratic, hệ sinh thái học tập (kèm 6 khung chờ screenshot) và quy trình SFT/LoRA.
+- `chapters/04-thuc-nghiem-va-danh-gia.tex`: Chương 4 -- Môi trường đo kiểm, kết quả 391 ca kiểm thử tự động, đối chứng Baseline v1 vs. Pipeline v2, độ trễ/VRAM và phân tích SFT v2.
+- `chapters/05-ket-luan.tex`: Chương 5 -- Kết luận, hạn chế và hướng phát triển.
+- `chapters/99-tai-lieu-tham-khao.tex`: 15 tài liệu tham khảo định dạng IEEE.
+- `figures/`: 14 sơ đồ hệ thống từ `docs/diagrams/` và 3 biểu đồ thống kê thực nghiệm (`chart-*.png`).
+- `figures/screenshots/`: Thư mục chờ ảnh chụp giao diện thực tế (`ui-01-overview.png` đến `ui-06-admin-knowledge.png`).
+- `generate_charts.py`: Script Python tạo lại 3 biểu đồ từ dữ liệu thực trong `.evaluation/`.
+- `build.ps1`: Script PowerShell biên dịch trực tiếp `main.tex` ra `main.pdf` trên máy cá nhân qua `xelatex`.
+
+## Biên dịch trực tiếp trên máy cá nhân (TinyTeX / XeLaTeX)
+
+Máy đã cài đặt sẵn **TinyTeX** tại `%APPDATA%\TinyTeX` (và thêm vào `PATH` của người dùng). Từ thư mục gốc repository, chạy một lệnh trong PowerShell để tạo lại `docs/report/main.pdf`:
+
+```powershell
+.\docs\report\build.ps1
+```
+
+Script tự động tìm `xelatex`, chạy 3 lượt biên dịch để ổn định Mục lục, Danh sách hình/bảng, tham chiếu chéo và tự dọn tệp tạm sau khi hoàn tất (thêm `-KeepAux` nếu muốn giữ lại `main.log` và các tệp phụ).
+
+## Hướng dẫn biên dịch trên Overleaf
+
+1. Nén toàn bộ thư mục `docs/report/` thành một tệp `.zip` (bên trong gồm `main.tex`, `chapters/`, `figures/`).
+2. Đăng nhập Overleaf, chọn **New Project -> Upload Project** và tải tệp `.zip` lên.
+3. Trong mục **Menu -> Compiler**, chọn **XeLaTeX** (khuyến nghị để hiển thị tiếng Việt sắc nét với font `TeX Gyre Termes`; `pdfLaTeX` mặc định cũng tương thích nhờ cấu hình `iftex` + `T5`).
+4. Mở phần đầu tệp `main.tex` để điền thông tin giảng viên và nhóm 2 sinh viên vào các macro:
+   - `\TenDeTai`, `\GiangVienHuongDan`, `\HoTenSVMot`, `\MaSVMot`, `\LopSVMot`, `\HoTenSVHai`, `\MaSVHai`, `\LopSVHai`, `\DiaDiemNam`.
+5. Ảnh logo Trường ĐH Công nghệ đã được đặt tại `figures/screenshots/logo-uet.jpg` và chèn trực tiếp ở `chapters/00-frontmatter.tex`.
+
+## Hướng dẫn thay khung chờ bằng ảnh chụp giao diện thật
+
+Trong `chapters/03-thiet-ke-va-trien-khai.tex` có 6 khung chờ sử dụng macro `\screenshotplaceholder`:
+- `ui-01-overview.png`
+- `ui-02-study-chat.png`
+- `ui-03-document-repo.png`
+- `ui-04-learning-plan.png`
+- `ui-05-study-groups.png`
+- `ui-06-admin-knowledge.png`
+
+Sau khi chụp và đặt ảnh vào `figures/screenshots/`, bạn có thể thay từng lệnh `\screenshotplaceholder{...}` tương ứng thành cấu trúc `figure` dùng `\includegraphics[width=0.94\linewidth]{figures/screenshots/<ten-file>}` (hoặc sửa thẳng macro `\screenshotplaceholder` trong `main.tex` để tự động chèn ảnh thay vì khung).
+
+## Tạo lại biểu đồ thống kê
+
+Từ thư mục gốc repository:
+
+```powershell
+python docs/report/generate_charts.py
+```

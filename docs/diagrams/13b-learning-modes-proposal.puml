@@ -31,33 +31,32 @@ wbsDiagram {
 }
 </style>
 
-* Phương thức học tập
+* Phương thức học tập đã triển khai
 ** 9. Học theo tiến trình
-***< 9.1. Thiết lập lộ trình học
-****< 9.1.1. Chọn môn học và mục tiêu đầu ra
-****< 9.1.2. Xác định kiến thức ban đầu
-****< 9.1.3. Lập kế hoạch và nhịp học phù hợp
-***< 9.2. Học lần lượt theo bài và chặng
-****< 9.2.1. Nhận thứ tự bài và kiến thức tiên quyết
-****< 9.2.2. Học nội dung gắn với tài liệu nguồn
-****< 9.2.3. Luyện tập và làm kiểm tra cuối bài
-****< 9.2.4. Chuyển chặng khi đạt điều kiện hoàn thành
-***< 9.3. Đánh giá và điều chỉnh tiến trình
-****< 9.3.1. Xem mức hoàn thành theo bài và chặng
-****< 9.3.2. Xác định phần kiến thức cần củng cố
-****< 9.3.3. Học bù và điều chỉnh kế hoạch
+***< 9.1. Thiết lập lộ trình học theo môn
+****< 9.1.1. Chọn môn Giải tích, Đại số tuyến tính hoặc Vật lý đại cương
+****< 9.1.2. Đặt mục tiêu đầu ra và nhịp học theo tuần
+****< 9.1.3. Gắn nguồn tài liệu ưu tiên cho lộ trình
+***< 9.2. Học lần lượt theo 8 chương và 24 bài học
+****< 9.2.1. Nhận thứ tự mở khóa bài học và điều kiện tiên quyết
+****< 9.2.2. Đọc bài giảng biên soạn hoặc hỏi AI trực tiếp theo mục tiêu bài
+****< 9.2.3. Làm bài kiểm tra trắc nghiệm cuối bài (đạt từ 70% trở lên)
+****< 9.2.4. Mở khóa bài tiếp theo trong giáo trình 72 bài toàn hệ thống
+***< 9.3. Đánh giá và theo dõi tiến độ lộ trình
+****< 9.3.1. Xem tỷ lệ hoàn thành theo từng bài và từng chương
+****< 9.3.2. Lưu điểm cao nhất và số lượt làm bài trong course_progress
+****< 9.3.3. Ôn lại bài giảng đã mở hoặc học bổ sung qua trợ giảng
 ** 10. Tự học
-***< 10.1. Xác định nội dung và mục tiêu tự học
-****< 10.1.1. Lựa chọn chủ đề và tài liệu tự học
-****< 10.1.2. Đặt mục tiêu tự học
-****< 10.1.3. Lập kế hoạch thời gian tự học
-***< 10.2. Học và luyện tập
-****< 10.2.1. Ghi chú gắn với đoạn tài liệu
-****< 10.2.2. Tạo tóm tắt và thẻ ghi nhớ
-****< 10.2.3. Tự kiểm tra kiến thức theo chủ đề
-****< 10.2.4. Hỏi trợ giảng theo nội dung đang học
-***< 10.3. Ôn tập và theo dõi kết quả
-****< 10.3.1. Tự đánh giá mức độ đạt mục tiêu
-****< 10.3.2. Lập lịch ôn lại kiến thức cần nhớ
-****< 10.3.3. Xem lại ghi chú và các lần tự kiểm tra
+***< 10.1. Xác định chủ đề, tài liệu và ghi chú tự học
+****< 10.1.1. Lựa chọn môn học, chủ đề và gắn nguồn tài liệu riêng
+****< 10.1.2. Đặt mục tiêu và kế hoạch thời gian tự học
+****< 10.1.3. Viết và chỉnh sửa ghi chú học tập theo kế hoạch
+***< 10.2. Quản lý và ôn tập thẻ ghi nhớ Leitner
+****< 10.2.1. Tạo thẻ thủ công hoặc sinh bộ thẻ bằng AI theo tài liệu
+****< 10.2.2. Ôn tập giãn cách 5 hộp Leitner theo chu kỳ 1, 3, 7, 16, 35 ngày
+****< 10.2.3. Theo dõi giới hạn 500 thẻ mỗi kế hoạch và 5000 thẻ mỗi tài khoản
+***< 10.3. Tự kiểm tra kiến thức và theo dõi kết quả
+****< 10.3.1. Sinh đề tự luyện trắc nghiệm 5–15 câu bằng AI theo phạm vi
+****< 10.3.2. Chấm điểm, xem giải thích chi tiết từng câu sai và hỏi lại AI
+****< 10.3.3. Lưu lịch sử tối đa 50 lượt kiểm tra mỗi kế hoạch
 @endwbs

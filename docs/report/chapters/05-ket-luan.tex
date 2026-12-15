@@ -1,0 +1,33 @@
+\section{KẾT LUẬN}
+
+\subsection{Tổng kết kết quả đạt được}
+
+Dự án \textbf{LearnStep} đã hoàn thành việc nghiên cứu, thiết kế, triển khai và kiểm chứng một hệ thống trợ giảng AI tiếng Việt toàn diện phục vụ học tập ba học phần đại cương (Giải tích, Đại số tuyến tính và Vật lý đại cương). Đối chiếu với ba câu hỏi nghiên cứu và bài toán kỹ thuật đặt ra ban đầu, hệ thống đã giải quyết trọn vẹn các mục tiêu sau:
+\begin{enumerate}
+  \item \textbf{Về truy xuất lai và kiểm soát trích dẫn:} Phương pháp kết hợp vector dày đặc \texttt{BGE-M3} (1024 chiều) với đối khớp từ vựng tiếng Việt trên PostgreSQL cùng quy trình tối ưu hóa trích dẫn P0 đã nâng độ phủ nội dung thực tế trong top-5 lên \textbf{100\%}, nâng tỷ lệ câu trả lời có trích dẫn hợp lệ từ 63,3\% lên \textbf{90,0\%} (27/30 ca), đạt \textbf{84,0\%} độ chính xác nội dung, \textbf{100\%} tuân thủ luật gia sư Socratic không lộ đáp án và \textbf{100\%} từ chối câu hỏi ngoài phạm vi.
+  \item \textbf{Về kiến trúc Hybrid Cloud--Local trên phần cứng phổ thông:} Việc tách biệt tầng web/API Next.js trên Vercel với worker Python thông qua hàng đợi PGMQ, khóa phiên PostgreSQL, cơ chế lease/heartbeat 15 giây, chốt chặn 90\% hạn mức miễn phí trên Cloudflare R2 và luồng Vision OCR không hoán đổi mô hình nhúng đã giúp hệ thống vận hành ổn định trong giới hạn \textbf{6.144~MiB VRAM} (đỉnh thực đo 5.285~MiB), giảm 74,9\% độ trễ đuôi p95 (xuống 20,49 giây) và đạt \textbf{391/391} ca kiểm thử tự động trên cả giao diện web, cơ sở dữ liệu PGlite và worker Python.
+  \item \textbf{Về đối chứng tối ưu hóa pipeline và chưng cất suy luận từ DeepSeek:} Thực nghiệm đối chứng công bằng cho thấy ở quy mô mô hình 4 tỷ tham số lượng tử hóa 4-bit, tối ưu hóa kỹ thuật RAG/prompt mang lại hiệu quả thực tế cao và ổn định nhất cho sản phẩm; trong khi quy trình chưng cất dữ liệu suy luận từ \texttt{deepseek-ai/deepseek-v4.1-flash-1017} (4.588 mẫu Giai đoạn~1; phễu 4 tầng 1.557 $\rightarrow$ 1.100 mẫu Giai đoạn~2) và QLoRA giúp rút ngắn phản hồi chuẩn tắc (E2E p50 đạt 13,94~giây) nhưng làm lộ rõ thách thức về vòng lặp chuỗi \texttt{<think>} và suy giảm gắn nhãn trích dẫn lượt~1 ở bài toán khó, cung cấp bài học thực nghiệm xác thực cho lộ trình nâng cấp tiếp theo.
+\end{enumerate}
+
+Ngoài lõi AI, hệ sinh thái sản phẩm đã hiện thực hóa đầy đủ \textbf{10 phân hệ nghiệp vụ} (\textbf{153 nút chức năng}) trên lược đồ \textbf{27 bảng dữ liệu} qua 33 migration, gồm kho tài liệu chung/cá nhân phân quyền theo vai trò (\texttt{content\_manager}, \texttt{admin}), trình đọc PDF/OCR kèm trích xuất hình minh họa giáo trình, lộ trình học 8 chương (\textbf{72 bài học} chấm bài ở máy chủ), không gian tự học 4 tab với thẻ ghi nhớ lặp lại ngắt quãng Leitner và đề luyện tập sinh bởi AI, chuỗi ngày học chống giả mạo ghi nhận ngay khi gửi câu hỏi (\texttt{record\_question\_study\_day}) cùng nhóm học tập cộng đồng.
+
+\subsection{Hạn chế của hệ thống}
+
+Bên cạnh các kết quả đạt được, báo cáo nhìn nhận thẳng thắn năm hạn chế hiện tại cần được tiếp tục hoàn thiện:
+\begin{itemize}
+  \item \textbf{Phụ thuộc máy chạy worker cục bộ:} Ở chế độ suy luận miễn phí bằng Ollama trên máy cá nhân, nếu máy chạy worker tắt hoặc mất kết nối, tính năng AI trên web sẽ tạm ngừng sau 60 giây hết hạn heartbeat (các chức năng đọc tài liệu, thẻ ghi nhớ và nhóm học vẫn hoạt động bình thường).
+  \item \textbf{Quy mô bộ kiểm chuẩn RAG định lượng còn gọn:} Bộ 30 ca chuẩn hóa trên 6 tài liệu tự biên soạn (28 đoạn) giúp kiểm chứng nhanh và tái lập chính xác, nhưng chưa phản ánh hết độ phức tạp về mật độ thuật ngữ và nhiễu chéo chương của bộ giáo trình đại học thực tế hàng trăm trang.
+  \item \textbf{Giới hạn cố hữu của SLM 4B và mô hình SFT v2:} Mô hình gốc 4B vẫn tồn tại sai sót rải rác về thuật ngữ chuyên sâu tiếng Việt (như phân biệt \textit{lực không thế} với \textit{lực không sinh công}, hoặc quy tắc ILATE); còn mô hình SFT v2 bị hồi quy tỷ lệ gắn nhãn nguồn lượt 1 và lặp chuỗi \texttt{<think>} trên bài toán phức tạp.
+  \item \textbf{Chính sách bảo mật CSP và thông báo ngoại tuyến:} Chính sách Content Security Policy hiện tại chưa áp dụng \texttt{nonce} động cho \texttt{script-src} do ràng buộc đồng bộ theme script; đồng thời thông báo hiện mới dừng ở cập nhật trong ứng dụng mỗi 15 giây, chưa hỗ trợ push notification trình duyệt hoặc email.
+  \item \textbf{Giới hạn tách/crop hình vẽ vector từ PDF:} Pipeline hiện tách được ảnh bitmap nhúng (\texttt{embedded}) và chụp trang tham chiếu (\texttt{page\_\allowbreak snapshot}), chưa tự động cắt (crop) riêng vùng đồ họa vector theo bounding box hoặc cho phép người học tự kéo khung crop trực tiếp trên trình đọc PDF.
+\end{itemize}
+
+\subsection{Hướng phát triển}
+
+Trong các giai đoạn tiếp theo, dự án định hướng tập trung vào bốn hướng cải tiến trọng tâm:
+\begin{enumerate}
+  \item \textbf{Mở rộng tập kiểm chuẩn trên giáo trình thật và đánh giá lại reranker:} Xây dựng tập đánh giá quy mô lớn (hàng trăm đến hàng nghìn đoạn từ giáo trình chính thức có bản quyền sử dụng) để đánh giá lại ngưỡng Recall@5 và cân nhắc tích hợp cross-encoder reranker đa ngôn ngữ khi cần thiết.
+  \item \textbf{Nâng cấp hậu huấn luyện mô hình theo hướng DPO/GRPO:} Áp dụng tối ưu hóa sở thích trực tiếp (DPO) hoặc học tăng cường kiểm chứng (GRPO) kết hợp bộ dữ liệu sửa lỗi thuật ngữ STEM tiếng Việt và chế tài phạt vòng lặp \texttt{<think>}, giúp mô hình 4B vừa đạt độ chính xác toán -- lý cao vừa giữ tỷ lệ gắn nhãn trích dẫn lượt 1 trên 90\%.
+  \item \textbf{Mở rộng khả năng chịu tải worker và hạ tầng suy luận:} Hỗ trợ điều phối nhiều GPU worker song song trên hàng đợi PGMQ với cơ chế định tuyến theo loại tác vụ (tách riêng worker nhẹ chuyên embedding/OCR và worker nặng chuyên suy luận dài).
+  \item \textbf{Hoàn thiện bảo mật sản phẩm, crop vùng PDF và trải nghiệm thông báo:} Bổ sung CSP \texttt{nonce} theo chuẩn Next.js, thực hiện kiểm thử xâm nhập (DAST) trên môi trường triển khai thật; bổ sung tính năng cắt (crop) vùng hình vẽ vector/công thức trên PDF phía worker hoặc trình đọc web; và tích hợp Web Push / nhắc lịch ôn tập thẻ Leitner tự động.
+\end{enumerate}

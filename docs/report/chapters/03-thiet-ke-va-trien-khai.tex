@@ -1,0 +1,267 @@
+\section[PHƯƠNG PHÁP VÀ THIẾT KẾ HỆ THỐNG LEARNSTEP]{PHƯƠNG PHÁP VÀ THIẾT KẾ HỆ THỐNG LEARNSTEP}
+
+\subsection{Kiến trúc tổng thể và phân rã chức năng}
+
+Hệ thống LearnStep được thiết kế theo mô hình \textbf{Hybrid Cloud--Local} nhằm dung hòa hai yêu cầu đối nghịch: khả năng truy cập trực tuyến ổn định mọi lúc của ứng dụng web và chi phí suy luận AI bằng 0 trên phần cứng GPU cá nhân. Toàn bộ kiến trúc được chia làm hai vùng vận hành:
+\begin{itemize}
+  \item \textbf{Vùng đám mây (Cloud Plane):} Ứng dụng web Next.js 16 triển khai trên Vercel đóng vai trò giao diện tương tác, xác thực người dùng (SSR cookies) và cổng API bảo mật; kết hợp với Supabase (xác thực người dùng, cơ sở dữ liệu PostgreSQL, phân quyền RLS/RPC và hàng đợi PGMQ), Cloudflare R2 (lưu trữ tệp PDF/DOCX và ảnh riêng tư) và Qdrant Cloud (chỉ mục vector HNSW 1024 chiều).
+  \item \textbf{Vùng xử lý cục bộ (Local GPU Worker Plane):} Tiến trình Python 3.12 chạy trên máy cá nhân kết nối bảo mật tới PostgreSQL (qua Session pooler cổng 5432), Cloudflare R2 và Qdrant; điều phối hai mô hình trên Ollama cục bộ là \texttt{bge-m3} (embedding 1024 chiều) và \texttt{qwen3.5:4b-learnstep} / \texttt{qwen3.5:4b-q4\_K\_M} (chat, thinking và vision OCR), đồng thời hỗ trợ công cụ trích xuất PDF scan MinerU~\cite{wang2024mineru}, tìm kiếm web và học thuật (SearXNG, Wikipedia, Crossref, OpenAlex, Wikimedia Commons), gọi API \textbf{Deploy.com} (\texttt{deepseek-ai/\allowbreak deepseek-v4.1-flash-1017}) và nhánh dự phòng OpenRouter~\cite{cloudflarer2,ollamadocs}.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth,height=0.80\textheight,keepaspectratio]{figures/01-deployment.png}
+  \caption{Sơ đồ kiến trúc triển khai Hybrid Cloud--Local của hệ thống LearnStep}
+  \label{fig:deployment}
+\end{figure}
+
+Hình~\ref{fig:deployment} minh họa luồng kết nối giữa các thành phần hạ tầng, trong khi Hình~\ref{fig:components} thể hiện chi tiết cấu trúc mô-đun bên trong ứng dụng web và worker Python. Bảng~\ref{tab:tech-stack} tổng hợp ngăn xếp công nghệ và phiên bản thực tế đang sử dụng trong dự án.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth,height=0.80\textheight,keepaspectratio]{figures/03-components.png}
+  \caption{Sơ đồ thành phần kiến trúc phần mềm phía Web Next.js và Worker Python}
+  \label{fig:components}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Ngăn xếp công nghệ chính thức của hệ thống LearnStep}
+\label{tab:tech-stack}
+\begin{tabularx}{\textwidth}{L{3.5cm} L{4.6cm} Y}
+\toprule
+\textbf{Tầng kiến trúc} & \textbf{Công nghệ / Thư viện} & \textbf{Vai trò trong hệ thống} \\
+\midrule
+Giao diện và Web API & Next.js 16.4.6, React 19.3.1, TypeScript 7.0.2, Tailwind CSS 4.3.3, Zod 4.6.7 & Giao diện học tập SSR/CSR, API route handler (giới hạn 16.000 byte JSON), kiểm tra hợp lệ và bảo mật cookie. \\
+\addlinespace
+Hiển thị toán và PDF & \texttt{react-markdown} 10.1.0, \texttt{remark-math} 6.0.0, \texttt{rehype-katex} 7.0.1, KaTeX 0.19.0, \texttt{pdf-lib} 1.17.1 & Kết xuất Markdown, công thức LaTeX, biểu đồ tương tác STEM và xử lý tài liệu phía client. \\
+\addlinespace
+Cơ sở dữ liệu và hàng đợi & Supabase Auth, PostgreSQL, Row-Level Security (RLS), PGMQ, \texttt{@supabase/ssr} 0.12.7 & Lưu trữ dữ liệu chuẩn, kiểm soát truy cập đa người dùng, RPC nghiệp vụ và hàng đợi công việc bền vững. \\
+\addlinespace
+Lưu trữ và chỉ mục vector & Cloudflare R2 (AWS SigV4), Qdrant (\texttt{qdrant-client} $\ge 1.14$) & Lưu trữ tệp riêng tư với chốt chặn 90\% hạn mức miễn phí; lưu vector 1024 chiều chuẩn Cosine. \\
+\addlinespace
+Worker AI và trích xuất tài liệu & Python 3.12, \texttt{psycopg} $\ge 3.2$, \texttt{httpx} $\ge 0.28$, PyMuPDF $\ge 1.25$, \texttt{python-docx} $\ge 1.1$, \texttt{tokenizers} $\ge 0.21$, MinerU & Worker đơn luồng giữ khóa session, trích xuất PDF/DOCX/hình minh họa, chia đoạn và điều phối RAG. \\
+\addlinespace
+Mô hình suy luận và tìm kiếm & Ollama (\texttt{qwen3.5:4b-q4\_K\_M}, \texttt{qwen3.5:4b-learnstep}, \texttt{bge-m3}), Deploy.com (\texttt{DeepSeek-V4.1-Flash}), SearXNG, Crossref, OpenAlex, Wikipedia, Wikimedia Commons, OpenRouter & Sinh câu trả lời, suy luận chuỗi tư duy, Vision OCR, nhúng đa ngôn ngữ, chưng cất dữ liệu SFT và mở rộng nguồn web/học thuật/hình minh họa. \\
+\addlinespace
+Kiểm thử và CI/CD & Vitest 5.0.5, Node test + PGlite, Pytest $\ge 8$, Ruff $\ge 0.11$, GitHub Actions & Kiểm thử đơn vị web, kiểm thử RLS/RPC trên PostgreSQL nhúng và quét bảo mật tự động. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Về mặt nghiệp vụ, toàn bộ hệ thống được phân rã thành \textbf{10 phân hệ chính} với \textbf{153 nút chức năng} (Hình~\ref{fig:fdd}, bao quát toàn bộ 64 use case duy trì và hai phương thức học tập đã triển khai), bao gồm: (1) Tài khoản và hồ sơ; (2) Kho tài liệu cá nhân và tài liệu chung; (3) Hỏi đáp RAG và lịch sử hội thoại; (4) Nhóm học tập theo môn kèm ảnh, sticker và biểu cảm; (5) Tổng quan và chuỗi ngày học; (6) Thông báo nội bộ; (7) Cài đặt trải nghiệm; (8) Vận hành, quản trị RBAC/khóa học, R2 quota, fallback và chưng cất mô hình DeepSeek; (9) Học theo tiến trình 8 chương (72 bài học); và (10) Không gian tự học 4 tab với thẻ ghi nhớ và đề luyện tập.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/13-functional-decomposition.png}
+  \caption{Sơ đồ phân rã chức năng khái quát toàn hệ thống LearnStep (10 phân hệ chính)}
+  \label{fig:fdd}
+\end{figure}
+
+\subsection{Thiết kế cơ sở dữ liệu, lưu trữ và bảo mật}
+
+Lược đồ cơ sở dữ liệu của LearnStep gồm tổng cộng \textbf{27 bảng dữ liệu} (\textbf{21} bảng thuộc lược đồ \texttt{public} và \textbf{6} bảng nội bộ/kiểm toán/hạn mức thuộc lược đồ \texttt{app\_private}, liên kết qua \textbf{37} khóa ngoại), được quản lý chặt chẽ qua \textbf{33 tệp migration SQL} (từ \texttt{202610220001\_initial.sql} đến \texttt{202612020001\_document\_figures.sql}) và tổ chức theo bốn nhóm thực thể chính như các sơ đồ ERD Crow's Foot từ Hình~\ref{fig:erd-docs} đến Hình~\ref{fig:erd-ops}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth,height=0.80\textheight,keepaspectratio]{figures/04-erd.png}
+  \caption{Sơ đồ thực thể quan hệ (ERD) phân hệ Tài liệu, Đoạn văn bản và Hình minh họa}
+  \label{fig:erd-docs}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth,height=0.80\textheight,keepaspectratio]{figures/04a-conversation-erd.png}
+  \caption{Sơ đồ thực thể quan hệ (ERD) phân hệ Hội thoại, Tin nhắn và Nguồn trích dẫn}
+  \label{fig:erd-conv}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth,height=0.80\textheight,keepaspectratio]{figures/04b-community-erd.png}
+  \caption{Sơ đồ thực thể quan hệ (ERD) phân hệ Nhóm học tập, Thông báo và Cộng đồng}
+  \label{fig:erd-comm}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth,height=0.80\textheight,keepaspectratio]{figures/04c-operations-erd.png}
+  \caption{Sơ đồ thực thể quan hệ (ERD) phân hệ Tài khoản, Phân quyền RBAC, Lộ trình học và Vận hành}
+  \label{fig:erd-ops}
+\end{figure}
+
+Cơ chế phân tách và bảo vệ dữ liệu được thiết lập theo nguyên tắc \textbf{phòng thủ nhiều lớp (\textit{Defense-in-Depth})}:
+\begin{itemize}
+  \item \textbf{Ranh giới API Web (\texttt{request-security.ts}):} Toàn bộ request đột biến (\textit{mutation}) đều yêu cầu \texttt{application/json}, kiểm tra đồng bộ \texttt{Origin}, \texttt{Referer} và \texttt{Sec-Fetch-Site} dựa trên \texttt{Host} thực tế (chống CSRF), giới hạn đọc stream tối đa \textbf{16.000 byte UTF-8} và hủy luồng ngay khi vượt ngưỡng. Phản hồi API gắn \texttt{Cache-Control: private, no-store}, kết hợp các HTTP header bảo mật như \texttt{X-Frame-Options: DENY}, \texttt{nosniff} và chính sách CSP \texttt{object-src 'none';} \texttt{base-uri 'self';} \texttt{frame-ancestors 'none';} \texttt{form-action 'self'}.
+  \item \textbf{Phân quyền RLS và RPC:} Mọi bảng dữ liệu người dùng bật Row-Level Security dựa trên \texttt{auth.uid()}; trình duyệt không có quyền ghi trực tiếp vào \texttt{messages}, \texttt{jobs}, \texttt{document\_chunks}, \texttt{study\_activity\_days} hay \texttt{user\_roles}. Toàn bộ thao tác tạo job, ghi tin nhắn, chấm bài, ôn thẻ hoặc công bố tài liệu đều đi qua hàm RPC \texttt{SECURITY DEFINER} (khóa \texttt{search\_path = ''}) kèm kiểm tra khóa idempotency và hạn mức.
+  \item \textbf{Phân quyền quản trị (RBAC) và nhật ký kiểm toán:} Hệ thống hỗ trợ hai vai trò đặc quyền trong \texttt{public.user\_roles} là \texttt{content\_manager} (công bố/thu hồi tài liệu kho chung tại \texttt{/admin/knowledge}, biên soạn lộ trình học tại \texttt{/admin/course}) và \texttt{admin} (phân quyền vai trò với cơ chế chặn thu hồi quản trị viên cuối cùng -- \texttt{LAST\_ADMIN}). Mọi thao tác công bố/thu hồi và thay đổi quyền đều lưu vết không sửa đổi trong lược đồ riêng \texttt{app\_private}.
+  \item \textbf{Bản đồ lưu trữ 3 tầng và chốt chặn R2 90\%:} Hình~\ref{fig:storage-map} biểu diễn ánh xạ dữ liệu giữa PostgreSQL, lưu trữ tệp (Supabase Storage / Cloudflare R2) và Qdrant. Để tránh phát sinh chi phí ngoài ý muốn khi chuyển sang Cloudflare R2, migration \texttt{202611280003\_\allowbreak r2\_\allowbreak storage\_\allowbreak quota.sql} thiết lập bảng \texttt{app\_private.\allowbreak storage\_\allowbreak quota\_\allowbreak limits} và bộ đếm theo tháng UTC với khóa giao dịch nguyên tử (\texttt{pg\_advisory\_xact\_lock}), áp đặt ngưỡng chặn cứng ở mức \textbf{90\% gói miễn phí}: \textbf{9,0~GB} dung lượng (trên 10~GB), \textbf{900.000} thao tác Class~A/tháng (trên 1.000.000) và \textbf{9.000.000} thao tác Class~B/tháng (trên 10.000.000), trong khi các lệnh xóa luôn được phép nhằm giải phóng dung lượng. Phía worker sử dụng module \texttt{r2.py} tự cài đặt giao thức ký AWS Signature Version~4 trên \texttt{httpx} không phụ thuộc thư viện nặng bên thứ ba.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/10-storage-map.png}
+  \caption{Bản đồ ánh xạ định danh giữa PostgreSQL, lưu trữ tệp đối tượng và chỉ mục vector Qdrant}
+  \label{fig:storage-map}
+\end{figure}
+
+\subsection{Pipeline xử lý tài liệu, ảnh đề bài và hình minh họa giáo trình}
+
+Luồng nạp và lập chỉ mục tài liệu (Hình~\ref{fig:upload-seq}) tách rời hoàn toàn tệp nhị phân khỏi server web Next.js:
+\begin{enumerate}
+  \item \textbf{Cấp phát upload và kiểm tra tính hợp lệ:} Client gửi metadata qua endpoint \texttt{POST /api/\allowbreak documents/\allowbreak upload-intent}; API kiểm tra giới hạn cá nhân (tối đa \textbf{20 tài liệu}, mỗi tệp PDF/DOCX tối đa \textbf{20~MB}) và cấp URL tải lên trực tiếp có thời hạn tới Cloudflare R2 (hoặc Supabase Storage ở chế độ local).
+  \item \textbf{Trích xuất và bảo vệ đầu vào (\texttt{documents.py}):} Worker nhận job \texttt{ingest} từ PGMQ, xác thực magic bytes tệp thực tế (\texttt{\%PDF-} hoặc cấu trúc ZIP \texttt{word/document.xml}), từ chối PDF khóa mật khẩu hoặc vượt quá \textbf{200 trang}, chặn DOCX bom nén (giới hạn $\le 3.000$ entry và $\le 80$~MB giải nén), giới hạn tổng ký tự trích xuất $\le 1.000.000$ ký tự. Với PDF scan không đủ văn bản, worker chuyển sang nhánh OCR \textbf{MinerU}~\cite{wang2024mineru}.
+  \item \textbf{Chia đoạn giữ vị trí và tạo chỉ mục ổn định:} Văn bản được chia thành các đoạn tối đa \textbf{500 token} (đếm theo tokenizer \texttt{Qwen/Qwen3-4B}) với độ gối đầu (\textit{overlap}) \textbf{80 token}, bảo toàn số trang PDF và tên mục/số đoạn DOCX. Mỗi đoạn được sinh định danh ổn định dạng UUIDv5 theo khóa \texttt{(document\_id, index\_version, ordinal)}, nhúng vector 1024 chiều bằng \texttt{bge-m3} và ghi vào Qdrant.
+  \item \textbf{Vòng đời trạng thái và tính nhất quán cuối (\textit{Eventual Consistency}):} Hình~\ref{fig:doc-states} mô tả các chuyển trạng thái từ \texttt{uploading} $\rightarrow$ \texttt{queued} $\rightarrow$ \texttt{processing} $\rightarrow$ \texttt{ready} (hoặc \texttt{failed} cho phép thử lại với \texttt{index\_version} tăng dần). Thao tác xóa chuyển ngay trạng thái sang \texttt{deleting} để chặn truy xuất tức thì, giữ lại \textit{tombstone} cho lịch sử hội thoại cũ và chạy job dọn sạch tệp, chunk, vector cùng bản quét lại token tải lên quá hạn. Cơ chế công bố vào kho chung của \texttt{content\_manager} được thể hiện ở Hình~\ref{fig:publish-seq}.
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth,height=0.80\textheight,keepaspectratio]{figures/05-upload-sequence.png}
+  \caption{Sơ đồ tuần tự luồng tải lên, trích xuất và lập chỉ mục tài liệu}
+  \label{fig:upload-seq}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth,height=0.80\textheight,keepaspectratio]{figures/07-document-states.png}
+  \caption{Sơ đồ trạng thái vòng đời tài liệu trong hệ thống LearnStep}
+  \label{fig:doc-states}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth,height=0.80\textheight,keepaspectratio]{figures/12-publish-sequence.png}
+  \caption{Sơ đồ tuần tự công bố và thu hồi tài liệu trong kho chung}
+  \label{fig:publish-seq}
+\end{figure}
+
+Bên cạnh tài liệu giáo trình, dự án triển khai hai cơ chế xử lý hình ảnh chuyên biệt:
+\begin{itemize}
+  \item \textbf{Ảnh đề bài trực tiếp (\texttt{question\_image.py}, migration \texttt{202611280002}):} Người học có thể dán hoặc tải ảnh đề bài định dạng gốc (PNG, JPEG, WEBP hoặc PDF, tối đa \textbf{3~MB}, độ phân giải $\le 8.000$~px và $\le 25$~megapixel). Khi chạy Ollama cục bộ với \texttt{qwen3.5:4b}, worker gọi thẳng mô hình thị giác ở nhiệt độ $T = 0$ để phiên âm nguyên văn chữ tiếng Việt và công thức LaTeX rồi nhúng ngay vào prompt trả lời mà không cần chuyển đổi qua \texttt{bge-m3}, giúp \textbf{loại bỏ hoàn toàn chi phí hoán đổi VRAM} (\textit{0 swaps}) và bảo toàn ký hiệu toán học gốc.
+  \item \textbf{Trích xuất và ghép hình minh họa từ giáo trình (\texttt{figures.py}, \texttt{backfill\_\allowbreak figures.py}, migration \texttt{202612020001}):} Khi lập chỉ mục PDF, hàm \texttt{extract\_\allowbreak pdf\_\allowbreak figures} vận hành hai nhánh bổ trợ nhau: (i) nhánh \textbf{\texttt{embedded}} (tối đa 80 hình/tài liệu) tách trực tiếp ảnh bitmap nhúng, ghép kênh alpha (\texttt{SMask}), chuẩn hóa kích thước tối đa 1.400~px sang PNG/JPEG và lọc bỏ ảnh nhỏ ($< 90$~px), tỷ lệ lệch $> 6$ lần, ảnh phủ $\ge 72\%$ trang hoặc lặp trên $\ge 25\%$ số trang (logo, hình nền), sau đó dùng khoảng cách hộp bao (\texttt{\_find\_\allowbreak bbox\_\allowbreak caption}) để gán nhãn \textit{``Hình X.Y''} và chú thích gần nhất; (ii) nhánh \textbf{\texttt{page\_\allowbreak snapshot}} (tối đa 40 trang/tài liệu, bề rộng $\le 1.280$~px) tự động chụp lại trang có nhắc tới \textit{``Hình \dots''} nhưng không tách được ảnh nhúng riêng (như trang PDF scan hoặc đồ họa vector). Các chú thích hình được nhúng vector và lưu cùng tệp ảnh trên Cloudflare R2/Supabase vào bảng \texttt{document\_\allowbreak figures} (phục vụ qua endpoint \texttt{/api/\allowbreak documents/\allowbreak \{id\}/\allowbreak figures/\allowbreak \{figId\}}). Khi người học hỏi đáp, \texttt{select\_\allowbreak document\_\allowbreak figures} chấm điểm theo khớp nhãn \textit{``Hình X.Y''}, trang trích dẫn/trang kề, độ tương đồng cosine $\ge 0{,}45$ trên embedding chú thích và từ khóa câu hỏi (ngưỡng tổng điểm $\ge 3{,}0$), ưu tiên chọn tối đa \textbf{2 hình từ giáo trình} (\texttt{I1}--\texttt{I2}) trước khi ghép bổ sung hình từ nguồn ngoài và kiểm tra phạm vi để tránh gắn nhầm hình cũ vào câu tiếp nối không liên quan. Về phạm vi hiện tại, hệ thống trích xuất ảnh nhúng sẵn kết hợp chụp trang tham chiếu và dùng \texttt{<canvas>} thu kích thước ảnh đề bài phía trình duyệt (\texttt{chat-image.ts}), \textbf{chưa} hỗ trợ cắt (crop) từng vùng đồ họa vector theo khung tọa độ riêng lẻ hay công cụ kéo chọn crop vùng PDF trực tiếp trên giao diện đọc.
+\end{itemize}
+
+\subsection{Pipeline RAG, truy xuất lai, sư phạm Socratic và chế độ dự phòng}
+
+Quy trình hỏi đáp RAG (Hình~\ref{fig:rag-seq}) vận hành trên hai pha chính nhằm tối ưu cả độ chính xác học thuật lẫn trải nghiệm người dùng trên phần cứng hạn chế:
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.97\linewidth,height=0.80\textheight,keepaspectratio]{figures/06-rag-sequence.png}
+  \caption{Sơ đồ tuần tự luồng hỏi đáp RAG, xác minh nguồn và ghi nhận chuỗi ngày học}
+  \label{fig:rag-seq}
+\end{figure}
+
+\subsubsection{Truy xuất lai và sắp xếp lại ứng viên (\texttt{retrieval.py})}
+
+Trước khi truy vấn, câu hỏi được làm sạch tiền tố mẫu (\textit{``Bài tập:'', ``Câu hỏi:''}), giữ dấu tiếng Việt cho bộ tìm từ vựng và gập dấu ASCII cho các bước so khớp không phân biệt dấu. Worker thực hiện song song hai nhánh truy xuất trong phạm vi tài liệu được cấp phép:
+\begin{enumerate}
+  \item \textbf{Nhánh vector dày đặc:} Sinh vector truy vấn 1024 chiều bằng \texttt{bge-m3}, lọc chặt trên Qdrant theo bộ ba ràng buộc \texttt{(owner\_id, document\_id, index\_version)} để ngăn rò rỉ dữ liệu liên tài khoản.
+  \item \textbf{Nhánh từ vựng PostgreSQL (\texttt{lexical\_search\_chunks}):} Trích xuất tối đa 18 từ khóa phân biệt (loại bỏ stopword và tên môn chung), gán trọng số ưu tiên cụm từ dài ($\ge 6$ ký tự có trọng số 3) và truy vấn có kiểm tra đồng thời quyền sở hữu/kho chung trong PostgreSQL.
+\end{enumerate}
+
+Toàn bộ ứng viên từ Qdrant được đối chiếu lại bản ghi chuẩn trong PostgreSQL. Các đoạn tiêu đề ngắn dưới 90 ký tự được tự động mở rộng (\texttt{expand\_stub\_chunks}) bằng tối đa 3 đoạn liền kề cùng tài liệu (tổng $\le 900$ ký tự) để tránh ngữ cảnh cụt. Sau đó, hàm \texttt{rerank\_curriculum\_candidates} tính điểm hợp nhất cho từng đoạn ứng viên $c$ theo công thức:
+\begin{equation}
+  S_{\text{base}}(c) =
+  \begin{cases}
+    0{,}72 \cdot s_{\text{vec}}(c) + 0{,}48 \cdot s_{\text{lex}}(c), & \text{nếu } s_{\text{vec}}(c) > 0 \text{ và } s_{\text{lex}}(c) > 0, \\
+    \max\bigl(s_{\text{vec}}(c),\; 0{,}85 \cdot s_{\text{lex}}(c)\bigr), & \text{ngược lại},
+  \end{cases}
+\end{equation}
+trong đó $s_{\text{vec}}(c)$ là độ tương đồng Cosine từ Qdrant (ngưỡng mặc định \texttt{RETRIEVAL\_MIN\_SCORE = 0.35}) và $s_{\text{lex}}(c)$ là điểm phủ từ khóa và cặp từ liên tiếp (\textit{bigram}). Điểm số tiếp tục được hiệu chỉnh theo độ dài đoạn ($-0{,}25$ nếu $< 90$ ký tự; $+0{,}06$ nếu $\ge 220$ ký tự) và gợi ý môn học suy diễn từ thuật ngữ chuyên ngành ($+0{,}12$ nếu khớp môn, $-0{,}06$ nếu lệch môn). Các đoạn có $s_{\text{lex}} = 0$ và $S_{\text{base}} < \max(\text{min\_score} + 0{,}23,\; 0{,}58)$ bị loại bỏ để triệt tiêu nhiễu cosine, đồng thời áp dụng cơ chế đa dạng hóa giữ tối đa \textbf{3 đoạn} cho mỗi nhóm tài liệu trước khi chọn vào ngưỡng tối đa 5 nguồn \texttt{[S1]}--\texttt{[S5]}.
+
+\subsubsection{Ngân sách ngữ cảnh, bộ nhớ hội thoại và sư phạm Socratic (\texttt{rag.py})}
+
+Để hỗ trợ hội thoại nhiều lượt mà không tràn bộ nhớ ngữ cảnh của SLM 4B, worker đọc tối đa \textbf{24 tin nhắn gần nhất} trong cùng phiên và chủ sở hữu, phát hiện các mẫu hỏi tiếp nối tiếng Việt (ví dụ: \textit{``tiếp đi'', ``tại sao lại...?'', ``cách làm của mình đúng chưa?''}) và nối ngữ cảnh đề bài gốc vào truy vấn truy xuất trượt. Ngân sách token được phân bổ theo từng chế độ hoạt động: chế độ hỏi đáp thường dùng \texttt{CHAT\_INPUT\_TOKENS = 4.800} (lịch sử tối đa 2.400 token, dự trữ nguồn 1.400 token), với cấu hình runtime hiện tại là \texttt{DEFAULT\_CONTEXT\_TOKENS = 8.192} (\texttt{DEFAULT\_OUTPUT\_TOKENS = 3.584}, \texttt{THINKING\_OUTPUT\_TOKENS = 4.096}, \texttt{FALLBACK\_CONTEXT\_TOKENS = 6.144}; riêng Vision OCR sử dụng \texttt{num\_ctx = 7.168} còn mốc đánh giá Pipeline v2 dùng \texttt{7.168/3.584} cho standard và \texttt{8.192/2.560} cho thinking); chế độ Tìm kiếm web dùng \texttt{SEARCH\_INPUT\_TOKENS = 5.400}; chế độ Nghiên cứu chuyên sâu dùng \texttt{RESEARCH\_INPUT\_TOKENS = 6.200} và cửa sổ ngữ cảnh \texttt{16.384} token.
+
+Chính sách hướng dẫn sư phạm của hệ thống được thực thi ở tầng system prompt theo phân loại câu hỏi:
+\begin{itemize}
+  \item \textbf{Câu hỏi khái niệm (\texttt{CONCEPT\_QUESTION}):} Trả lời ngắn gọn, bám sát định nghĩa, ký hiệu và điều kiện áp dụng từ học liệu trường (\texttt{authority: curriculum} luôn được ưu tiên hơn \texttt{web\_supplement}); hạn chế tự bịa ví dụ tính toán dài dễ gây sai số ở mô hình 4B.
+  \item \textbf{Bài tập, chứng minh hoặc trắc nghiệm (\texttt{EXERCISE\_REQUEST}):} Áp dụng luật gia sư Socratic -- nêu phương pháp, gợi ý bước biến đổi vừa đủ và \textbf{dừng trước phép tính quyết định đáp án cuối}, yêu cầu sinh viên tự thực hiện bước tiếp theo.
+  \item \textbf{Phạm vi học thuật và kiểm định trích dẫn:} Câu hỏi ngoài phạm vi học tập bị từ chối lịch sự. Mọi nhãn \texttt{[S1]}--\texttt{[S5]} trong câu trả lời được hậu kiểm chặt chẽ; nếu câu trả lời chưa có nhãn nguồn hợp lệ dù đã nạp đoạn nguồn liên quan, worker kích hoạt lượt rà soát trích dẫn (\texttt{review\_missing\_citations}) có ràng buộc cấm gắn nhãn lên dữ kiện đề bài do người học tự nhập.
+  \item \textbf{Trực quan hóa STEM và luồng suy luận:} Đối với câu hỏi cần minh họa, mô hình xuất khối \texttt{learnstep-visual} định dạng JSON được kiểm tra cú pháp để hiển thị đồ thị hàm số, trường vector, đường đồng mức hoặc biểu đồ ngay trong giao diện chat. Quá trình suy luận nội bộ (\textit{thinking}) được stream tách luồng để hiển thị tiến trình thời gian thực cho người học.
+\end{itemize}
+
+\subsubsection[Search Engine, tra cứu học thuật và tìm kiếm hình minh họa]{Search Engine, tra cứu học thuật và tìm kiếm hình minh họa (\texttt{web\_\allowbreak search.py})}
+
+Bên cạnh truy xuất tài liệu nội bộ, LearnStep tích hợp bộ máy tìm kiếm đa tầng khi người học chọn chế độ \texttt{search} (\textit{Tìm kiếm web}), \texttt{research} (\textit{Nghiên cứu chuyên sâu}), hoặc khi hệ thống tự động mở rộng ở chế độ kho chung nếu ngữ cảnh giáo trình chưa phủ đủ câu hỏi (\texttt{curriculum\_\allowbreak covers\_\allowbreak query}) hay người học yêu cầu tra cứu thêm (\texttt{explicit\_\allowbreak web\_\allowbreak request}):
+\begin{enumerate}
+  \item \textbf{Search Engine web tổng hợp (\texttt{\_searxng} và nhánh dự phòng Wikipedia):} Worker truy vấn thực thể \textbf{SearXNG} chạy loopback qua \texttt{SEARXNG\_URL} (\texttt{categories=general}, \texttt{safesearch=1}, tối đa 8 nguồn cho \texttt{search} và 10 nguồn cho \texttt{research}). Bộ lọc chủ động loại bỏ các trang tài liệu chia sẻ kém kiểm chứng (\texttt{scribd.com}, \texttt{studocu.com}, \texttt{123docz.net}, \texttt{tailieu.vn}, \texttt{slideshare.net}), ưu tiên xếp hạng nguồn bách khoa/học liệu mở (\texttt{openstax.org}, \texttt{libretexts.org}, \texttt{khanacademy.org}, \texttt{mathworld.\allowbreak wolfram.com}, \texttt{wikipedia.org}) và giới hạn tối đa 2 URL mỗi domain. Nếu SearXNG chưa cấu hình hoặc không trả về kết quả, hệ thống tự động chuyển sang truy vấn \textbf{Wikipedia} tiếng Việt và tiếng Anh.
+  \item \textbf{Tra cứu bài báo học thuật ở chế độ \texttt{research} (\texttt{\_crossref} $\rightarrow$ \texttt{\_openalex}):} Worker gọi song song \textbf{Crossref API} (lọc bài báo tạp chí có tóm tắt), và tự động dự phòng sang \textbf{OpenAlex API} (khôi phục tóm tắt từ chỉ mục \texttt{abstract\_\allowbreak inverted\_\allowbreak index}) khi Crossref không tìm thấy công trình phù hợp, ưu tiên liên kết DOI chuẩn.
+  \item \textbf{Tìm kiếm hình minh họa mở (\texttt{\_collect\_\allowbreak illustrations}):} Khi câu hỏi cần trực quan hóa, hệ thống tìm ảnh từ bài viết Wikipedia, \textbf{Wikimedia Commons} (kiểm tra giấy phép Creative Commons / Public Domain) và nhánh \textbf{SearXNG Images} (\texttt{\_searxng\_\allowbreak images}), đồng thời kết hợp sau các hình trích xuất trực tiếp từ giáo trình trong ngưỡng tối đa 2 ảnh (\texttt{I1}--\texttt{I2}).
+  \item \textbf{Hợp nhất thứ bậc tin cậy (\texttt{merge\_\allowbreak curriculum\_\allowbreak and\_\allowbreak web}):} Tài liệu nhà trường luôn được đánh dấu \texttt{authority: curriculum} và xếp trước nguồn ngoài (\texttt{authority: web\_\allowbreak supplement}) trong prompt (ví dụ ưu tiên 3 đoạn giáo trình đầu + 2 nguồn web ở chế độ \texttt{search}; 4 đoạn giáo trình + 4 nguồn web/bài báo ở chế độ \texttt{research}), bảo đảm định nghĩa và ký hiệu chuẩn của học phần không bị ghi đè bởi nguồn web.
+\end{enumerate}
+
+\subsubsection[Chế độ lựa chọn nhà cung cấp AI và dự phòng]{Chế độ lựa chọn nhà cung cấp AI và dự phòng (\texttt{fallback.py}, \texttt{openrouter.py}, \texttt{deploy\_chat.py})}
+
+Hình~\ref{fig:provider-modes} mô tả cơ chế định tuyến provider AI đa tầng của worker với ba nhãn lưu vết \texttt{generation\_provider} (\texttt{ollama}, \texttt{openrouter}, \texttt{deploy}): (i) \textbf{Ollama cục bộ thuần túy} (mặc định với \texttt{LocalModels}, hỗ trợ tự dự phòng nội bộ từ model tinh chỉnh \texttt{qwen3.5:4b-learnstep} sang model nền \texttt{qwen3.5:4b-q4\_K\_M} nếu thiếu model cục bộ, giữ toàn bộ dữ liệu tại máy cá nhân); (ii) \textbf{Ollama chính + Cloud dự phòng} (\texttt{ChatFallbackModels}), giữ nguyên embedding \texttt{bge-m3} và Qdrant cục bộ, chỉ xóa sạch phần sinh dở trong DB, kiểm tra lại lease/quyền và chuyển sang \texttt{OpenRouterModels} khi Ollama thất bại; và (iii) \textbf{OpenRouter hoặc Deploy.com trực tiếp} (\texttt{AI\_PROVIDER=openrouter}), trong đó \texttt{openrouter.py} định tuyến sang \texttt{deploy\_chat.py} (\texttt{https://api-cdn.deploy.com/api/v1/chat/completions}) bất cứ khi nào \texttt{CHAT\_MODEL} là \texttt{deepseek-ai/deepseek-v4.1-flash-1017}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/11-provider-modes.png}
+  \caption{Sơ đồ các chế độ lựa chọn nhà cung cấp AI và cơ chế dự phòng an toàn}
+  \label{fig:provider-modes}
+\end{figure}
+
+\subsection{Hệ sinh thái học tập và giao diện người dùng}
+
+Hệ sinh thái giao diện web Next.js được tổ chức khoa học quanh bảng điều khiển học tập tại \texttt{/study} với các phân hệ tích hợp chặt chẽ (kèm các khung chờ ảnh chụp màn hình giao diện thực tế để chèn trực tiếp vào báo cáo):
+
+\begin{itemize}
+  \item \textbf{Tổng quan và Chuỗi ngày học (\textit{Study Overview \& Streaks}):} Hiển thị 4 thẻ số liệu thời gian thực (chuỗi ngày học hiện tại, tổng số ngày học, số tài liệu sẵn sàng, số phiên đã lưu) và lịch tuần 7 ngày. Kể từ migration \texttt{202611250004\_\allowbreak streak\_\allowbreak on\_\allowbreak question.sql}, chuỗi ngày học được ghi nhận tự động bởi trigger PostgreSQL \texttt{record\_\allowbreak question\_\allowbreak study\_\allowbreak day} (\texttt{AFTER INSERT ON public.messages} khi \texttt{role = 'user'}) theo múi giờ \texttt{Asia/Ho\_Chi\_Minh} ngay khi người học gửi câu hỏi trong hội thoại, đồng thời cộng hưởng cùng thao tác ôn thẻ Leitner (\texttt{app\_\allowbreak review\_\allowbreak card}) và nộp bài tự luyện (\texttt{app\_\allowbreak record\_\allowbreak practice}), loại bỏ hoàn toàn tình trạng đồng hồ trình duyệt hoặc phải chờ worker sinh xong mới tính ngày học.
+  \item \textbf{Không gian Hỏi đáp AI (\textit{Study Workspace}):} Hỗ trợ chọn tối đa 5 tài liệu nguồn (chung hoặc riêng), tra cứu kho chung tự động, dán ảnh đề bài và công thức LaTeX, nút dừng sinh câu trả lời, chế độ Chat tạm thời có thời hạn, hiển thị tiến trình suy nghĩ và mở trích dẫn tới đúng đoạn/trang gốc.
+  \item \textbf{Kho tài liệu và Trình đọc đối chiếu (\textit{Document Repository \& Reader}):} Gồm hai tab \textit{Tài liệu chung} và \textit{Tài liệu của tôi}, tìm kiếm không phân biệt dấu tiếng Việt, gộp nhiều phần tài liệu trên giao diện thành một đầu mục đọc thống nhất trong khi vẫn giữ định danh file/chunk độc lập ở tầng dữ liệu, kèm trình đọc song song PDF gốc (signed URL 120 giây) và văn bản OCR.
+  \item \textbf{Học theo tiến trình và Kế hoạch tự học (\textit{Course \& Learning Plans}):} Cung cấp lộ trình chuẩn \textbf{8 chương} cho mỗi học phần với tổng cộng \textbf{72 bài học} (24 bài mỗi môn trong \texttt{course.ts}), bài kiểm tra chấm điểm phía máy chủ mở khóa theo ngưỡng đạt \textbf{70\%}; bên cạnh đó là không gian tự học 4 tab theo chủ đề hỗ trợ ghi chú gắn trích dẫn, tạo thẻ ghi nhớ lặp lại ngắt quãng theo lịch hộp Leitner (\texttt{app\_review\_card}, giới hạn 500 thẻ/kế hoạch và 5.000 thẻ/tài khoản) và tạo đề luyện tập 5--15 câu bằng AI (\texttt{app\_record\_practice}, lưu tối đa 50 lượt/kế hoạch).
+  \item \textbf{Nhóm học tập, Thông báo và Quản trị (\textit{Study Groups, Notifications \& Admin}):} Nhóm thảo luận phân theo môn học hỗ trợ Markdown/KaTeX, ảnh (tối đa 512~KB), sticker và cảm xúc với hạn mức chống spam (tối đa 5 nhóm sở hữu, 20 nhóm tham gia, 50 thành viên/nhóm, 30 tin/phút); trung tâm thông báo cập nhật định kỳ 15 giây; cùng giao diện quản trị \texttt{/admin/knowledge} và \texttt{/admin/course} cho người quản lý nội dung.
+\end{itemize}
+
+\screenshotplaceholder{ui-01-overview.png}{Giao diện Tổng quan học tập, thống kê và chuỗi ngày học trên LearnStep}{Chụp màn hình trang \texttt{/study} (mục Tổng quan) ở chế độ sáng hoặc tối, thể hiện 4 thẻ số liệu thực, lịch streak 7 ngày, danh sách phiên gần đây và thanh điều hướng bên trái.}{fig:ui-overview}
+
+\screenshotplaceholder{ui-02-study-chat.png}{Giao diện Trợ giảng AI hỏi đáp kèm công thức KaTeX và trích dẫn nguồn}{Chụp màn hình khung hội thoại AI đang hiển thị đề bài/công thức LaTeX, khối suy nghĩ (\textit{thinking}), câu trả lời Socratic có nhãn \texttt{[S1]}--\texttt{[S5]} và bảng nguồn đối chiếu bên cạnh.}{fig:ui-study-chat}
+
+\screenshotplaceholder{ui-03-document-repo.png}{Giao diện Kho tài liệu chung/cá nhân và trình đọc đối chiếu PDF/OCR}{Chụp màn hình Kho tài liệu (hai tab \textit{Tài liệu chung} và \textit{Tài liệu của tôi}) hoặc trang \texttt{/study/documents/<id>} đang mở trình đọc đối chiếu đúng trang PDF và đoạn OCR.}{fig:ui-document-repo}
+
+\screenshotplaceholder{ui-04-learning-plan.png}{Giao diện Lộ trình 8 chương và Kế hoạch tự học (Thẻ ghi nhớ Leitner / Luyện tập AI)}{Chụp màn hình phân hệ Kế hoạch học tập thể hiện giao diện 4 tab tự học, bảng lật thẻ ghi nhớ Leitner hoặc giao diện làm đề luyện tập trắc nghiệm sinh bởi AI.}{fig:ui-learning-plan}
+
+\screenshotplaceholder{ui-05-study-groups.png}{Giao diện Nhóm học tập theo môn học và trung tâm thông báo}{Chụp màn hình phân hệ Nhóm học đang thảo luận với công thức toán học, ảnh đính kèm, phản ứng cảm xúc/sticker cùng chuông thông báo trên thanh trên.}{fig:ui-study-groups}
+
+\screenshotplaceholder{ui-06-admin-knowledge.png}{Giao diện Quản trị kho tài liệu chung và biên soạn bài giảng}{Chụp màn hình trang \texttt{/admin/knowledge} hoặc \texttt{/admin/course} với quyền \texttt{content\_manager}, thể hiện danh sách tài liệu công bố/thu hồi hoặc trình soạn nháp bài giảng bằng AI.}{fig:ui-admin-knowledge}
+
+\subsection{Quy trình chưng cất dữ liệu suy luận từ DeepSeek và tinh chỉnh mô hình}
+
+Để nâng cao năng lực lập luận STEM tiếng Việt, sự ổn định khi gọi nhãn trích dẫn nguồn \texttt{[Sn]} và tính sư phạm Socratic trên mô hình 4B, dự án triển khai một pipeline chưng cất tri thức hai giai đoạn từ mô hình thầy \textbf{DeepSeek-V4.1-Flash} (\texttt{deepseek-ai/\allowbreak deepseek-v4.1-flash-1017}) thông qua API Deploy.com kết hợp bộ đệm SQLite cục bộ (\texttt{deploy\_\allowbreak cache.sqlite3} và \texttt{deploy\_\allowbreak reasoning\_\allowbreak cache.sqlite3}) và huấn luyện QLoRA trong thư mục \texttt{notebooks/}, như minh họa ở Hình~\ref{fig:deepseek-distill}:
+
+\begin{enumerate}
+  \item \textbf{Giai đoạn 1 -- Chưng cất gia sư trực tiếp (\texttt{sft\_\allowbreak distilled\_\allowbreak current\_\allowbreak clean.jsonl}):} Ở giai đoạn khởi đầu, dữ liệu được chưng cất trực tiếp không tách chuỗi suy luận để thiết lập định dạng phản hồi và văn phong sư phạm cho trợ giảng LearnStep, thu được \textbf{4.588 mẫu huấn luyện} cùng \textbf{72 mẫu thẩm định} và \textbf{72 mẫu kiểm tra}.
+  \item \textbf{Giai đoạn 2 -- Ngân hàng prompt thực tế và chưng cất chuỗi tư duy (Reasoning CoT Distillation):} Kết hợp \textbf{135} prompt tổng hợp có kiểm soát (\texttt{reasoning\_\allowbreak distill\_\allowbreak prompts.jsonl}) với \textbf{1.422} prompt trích xuất từ \textbf{62} tài liệu giáo trình thực tế (\texttt{reasoning\_\allowbreak distill\_\allowbreak prompts\_\allowbreak real.jsonl}: 482 Giải tích, 423 Đại số tuyến tính, 517 Vật lý đại cương; gồm 1.027 họ bài duy nhất, 90 tình huống bắt buộc từ chối RAG và phân bố 858 \texttt{exercise\_\allowbreak tutor}, 345 \texttt{rag\_\allowbreak grounded\_\allowbreak citation}, 183 \texttt{concept\_\allowbreak deep}, 36 \texttt{follow\_\allowbreak up\_\allowbreak debug}), mô hình thầy DeepSeek sinh tổng cộng \textbf{1.557 dấu vết thô} chứa cả khối lập luận \texttt{<think>} và câu trả lời hoàn chỉnh.
+  \item \textbf{Phễu lọc 4 tầng chất lượng và chống rò rỉ (Bảng~\ref{tab:deepseek-funnel}):} Toàn bộ 1.557 dấu vết đi qua 4 tầng kiểm lọc ngày càng nghiêm ngặt: Tầng~1 (\texttt{distill\_\allowbreak reasoning}) loại 32 mẫu lỗi hình thức/cụt câu/thiếu từ chối hoặc tư duy nông còn \textbf{1.525 mẫu}; Tầng~2 (\texttt{final\_\allowbreak sft\_\allowbreak 8k}) đo lại bằng tokenizer \texttt{Qwen/Qwen3-4B} ($\le 8.192$ token), loại thêm 23 mẫu (tổng loại 55 mẫu gồm 14 thiếu từ chối, 13 tư duy nông, 9 vi phạm đại từ \textit{``em''}, 9 vượt 8.192 token, 4 cụt câu, 3 gắn trích dẫn trên tiêu đề/lời mời và 2 lỗi toán phát hiện khi rà soát tay) để giữ \textbf{1.502 mẫu} (\textbf{1.194/156/152}, 1.115 họ bài với \textbf{0 trùng lặp chéo split}); Tầng~3 (\texttt{reasoning\_\allowbreak sft\_\allowbreak curated}) loại tiếp 170 mẫu do thiếu trích dẫn độc lập, lệch tác vụ prompt bank hoặc giao thoa đoạn trích chéo split, thu được \textbf{1.332 mẫu} (\textbf{1.027/154/151}); cuối cùng Tầng~4 (\texttt{reasoning\_\allowbreak sft\_\allowbreak v2}) đặt ngưỡng $\le 3.072$ token phần sinh và $\le 4.608$ tổng token (cắt 229 mẫu phần sinh quá dài + 3 mẫu vượt tổng ngưỡng) để phù hợp suy luận trên GPU 6~GB, chốt bộ dữ liệu \textbf{1.100 mẫu} gồm \textbf{847 train} (82,5\%), \textbf{134 val} (87,0\%) và \textbf{119 test} (78,8\%) với trung vị phần sinh tập train là 1.596 token (p95 = 2.820t, max = 3.072t) và tổng token trung vị 2.298t (max = 4.431t).
+  \item \textbf{Huấn luyện QLoRA và đóng gói GGUF (\texttt{train\_\allowbreak reasoning\_\allowbreak sft.py}):} Huấn luyện trên nền \texttt{Qwen/Qwen3.5-4B} bằng Unsloth (\texttt{FastVisionModel}), tự động bật \texttt{load\_\allowbreak in\_\allowbreak 4bit} trên GPU $< 22$~GiB VRAM, đóng băng toàn bộ tầng thị giác (\texttt{finetune\_\allowbreak vision\_\allowbreak layers=False}) và chỉ tinh chỉnh tầng ngôn ngữ (attention + MLP) với cấu hình LoRA $r = 16$, $\alpha = 16$, \texttt{lora\_\allowbreak dropout = 0.05}, tối ưu hóa \texttt{adamw\_\allowbreak 8bit}, tốc độ học $2 \times 10^{-5}$ lịch trình cosine, \texttt{max\_\allowbreak seq\_\allowbreak length = 8192}, batch hiệu dụng bằng 8 trong 2 epoch cùng cơ chế ngắt sớm khi loss vượt ngưỡng $2{,}0$ từ bước 20. Trọng số adapter được hợp nhất ở độ chính xác 16-bit, lượng tử hóa sang \textbf{GGUF \texttt{Q4\_K\_M}} và nạp vào Ollama dưới tên \texttt{qwen3.5:4b-learnstep}.
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.90\linewidth,height=0.80\textheight,keepaspectratio]{figures/14-deepseek-distillation-pipeline.png}
+  \caption{Pipeline chưng cất dữ liệu suy luận từ DeepSeek-V4.1-Flash, phễu lọc 4 tầng và tinh chỉnh QLoRA}
+  \label{fig:deepseek-distill}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Thống kê phễu lọc 4 tầng dữ liệu chưng cất suy luận từ DeepSeek-V4.1-Flash}
+\label{tab:deepseek-funnel}
+\begin{tabularx}{\textwidth}{L{3.5cm} C{1.5cm} C{1.5cm} C{2.7cm} Y}
+\toprule
+\textbf{Tầng lọc / Phiên bản} & \textbf{Giữ lại} & \textbf{Loại bỏ} & \textbf{Train / Val / Test} & \textbf{Tiêu chí lọc chính} \\
+\midrule
+Dữ liệu thô từ DeepSeek & 1.557 & -- & -- & 135 prompt tổng hợp + 1.422 prompt thực (62 SGK). \\
+Tầng 1 (\texttt{distill\_reasoning}) & 1.525 & -32 & 1.218 / 152 / 152 & Định dạng \texttt{<think>}, từ chối RAG, tránh cụt/nông. \\
+Tầng 2 (\texttt{final\_sft\_8k}) & 1.502 & -23 (-55) & 1.194 / 156 / 152 & Tokenizer Qwen3-4B $\le 8.192$t, xưng hô, audit tay (0 overlap). \\
+Tầng 3 (\texttt{curated}) & 1.332 & -170 & 1.027 / 154 / 151 & Trích dẫn độc lập, khớp tác vụ, tách đoạn chéo split. \\
+Tầng 4 (\texttt{sft\_v2}) & \textbf{1.100} & -232 & \textbf{847 / 134 / 119} & Completion $\le 3.072$t, tổng $\le 4.608$t (train p50 = 2.298t). \\
+\bottomrule
+\end{tabularx}
+\end{table}

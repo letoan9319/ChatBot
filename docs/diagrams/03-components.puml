@@ -1,41 +1,50 @@
 @startuml
 !include style.iuml
 left to right direction
-package "Next.js application" {
- component "React UI\nstudy-workspace, document-repository,\ndocument-reader, study-groups" as ui
- component "API routes\napp/api/[[...path]]/route.ts" as api
- component "Validation và request security\ncore/validation, request-security" as validation
- component "Supabase clients\nSSR session / browser / storage admin" as clients
+package "Next.js application (apps/web)" {
+ component "UI Học tập & Cộng đồng\nstudy-workspace, document-repository,\ndocument-reader, study-groups, overview" as ui_study
+ component "UI Lộ trình & Tự học\nlearning-plans, course-path, flashcard-board,\nplan-cards, plan-practice, chat-visual" as ui_plans
+ component "Admin Console\nadmin-console, /admin/knowledge,\n/admin/course" as ui_admin
+ component "API routes & Security\napp/api/[[...path]]/route.ts,\nrequest-security, validation, roles, course" as api
+ component "Storage & Supabase clients\nr2-storage, supabase-browser, supabase-server" as clients
 }
-package "Python worker" {
- component "Job consumer và Pipeline\nmain.claim, Pipeline, Heartbeat" as pipeline
- component "Parser và chunking\ndocuments.py" as parser
- component "Context và citation validation\nrag.py" as rag
- component "Model adapter\nLocalModels / OpenRouterModels /\nChatFallbackModels" as models
- component "VectorStore\nmodels.py" as vectors
+package "Python worker & Distillation (services/worker, notebooks)" {
+ component "Job consumer & Heartbeat\nmain.py, config.py, r2.py" as pipeline
+ component "Ingest, OCR & Figures\ndocuments.py, mineru_runner.py,\nquestion_image.py, figures.py" as parser
+ component "Hybrid Retrieval & Web Search\nretrieval.py, web_search.py,\nmodels.py (VectorStore)" as retrieval
+ component "Prompt, Citation & STEM Visuals\nrag.py" as rag
+ component "Model adapter & Fallback\nLocalModels, OpenRouterModels,\nChatFallbackModels, deploy_chat.py" as models
+ component "DeepSeek Distillation & Eval\ntrain_reasoning_sft.py, clean_reasoning_sft_v2.py,\nevaluate.py, benchmark.py" as distill
 }
 package "Dịch vụ bên ngoài tiến trình ứng dụng" {
  component "Supabase Auth" as auth
  component "Supabase PostgREST + RPC" as data
- component "Supabase Storage" as storage
- database "PostgreSQL + PGMQ" as db
- component "Qdrant service" as qdrant
- component "Ollama / OpenRouter\ntheo cấu hình" as ai
+ component "Cloudflare R2 + Supabase Storage" as storage
+ database "PostgreSQL (27 bảng) + PGMQ" as db
+ component "Qdrant Cloud" as qdrant
+ component "Ollama + MinerU + SearXNG" as local_ai
+ component "Deploy / OpenRouter / Crossref / OpenAlex" as remote_ai
 }
-ui ..> api : HTTPS API
-ui ..> clients : browser auth / signed upload
-api ..> validation : kiểm tra input
-api ..> clients : session và storage
+ui_study ..> api : HTTPS API
+ui_plans ..> api : HTTPS API
+ui_admin ..> data : Server Actions + RPC
+ui_study ..> clients : browser auth / R2 PUT
+api ..> clients : session, RLS và SigV4 R2
 clients ..> auth : Auth API
 clients ..> data : bảng / RPC
-clients ..> storage : object API
+clients ..> storage : SigV4 R2 / object API
 data ..> db : SQL và RLS
 pipeline ..> db : SQL / PGMQ / lease
-pipeline ..> storage : tải và xóa file
-pipeline ..> parser : extract / chunk_sections
+pipeline ..> storage : tải, lưu figure và xóa tệp
+pipeline ..> parser : extract / OCR / MinerU / figures
+pipeline ..> retrieval : hybrid search / FTS / web search
 pipeline ..> rag : build_prompt / validate_citations
-pipeline ..> models : embed / rerank / generate
-pipeline ..> vectors : search / upsert / delete
-vectors ..> qdrant : Qdrant client API
-models ..> ai : HTTP theo cấu hình
+pipeline ..> models : embed / rerank / generate / vision
+retrieval ..> qdrant : Qdrant client API
+retrieval ..> db : PostgreSQL lexical_search_chunks
+retrieval ..> remote_ai : Crossref / OpenAlex / Wikimedia / web
+models ..> local_ai : Ollama + MinerU + SearXNG
+models ..> remote_ai : Deploy.com DeepSeek / OpenRouter
+distill ..> remote_ai : DeepSeek-V4.1-Flash Teacher
+distill ..> local_ai : Qwen3.5-4B QLoRA -> Ollama GGUF
 @enduml

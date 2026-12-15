@@ -1,0 +1,41 @@
+@startuml
+!include style.iuml
+top to bottom direction
+skinparam componentStyle rectangle
+
+package "1. Chuẩn bị Prompt Bank và Tri thức nguồn" {
+ component "Prompt tổng hợp\n(reasoning_distill_prompts.jsonl)\n135 prompts" as p_syn
+ component "Prompt từ 62 tài liệu SGK\n(reasoning_distill_prompts_real.jsonl)\n1,422 prompts | 1,027 families | 90 abstentions" as p_real
+ component "Giai đoạn 1 (Direct SFT)\n4,588 train + 72 val + 72 test\n(sft_distilled_current_clean.jsonl)" as phase1
+}
+
+package "2. Teacher Inference & SQLite Cache" {
+ component "DeepSeek-V4.1-Flash Teacher\n(deepseek-ai/deepseek-v4.1-flash-1017)\nDeploy.com API + deploy_reasoning_cache.sqlite3" as teacher
+ component "Raw Distilled Traces\n1,557 mẫu gồm <think> CoT\nvà câu trả lời có trích dẫn [S1], [S2]" as raw_traces
+}
+
+package "3. Phễu lọc 4 tầng chất lượng dữ liệu SFT" {
+ component "Tầng 1 — Format & Quality Gate\n(distill_reasoning): 1,557 -> 1,525 (-32)" as g1
+ component "Tầng 2 — Token <= 8,192 & Math Audit\n(final_sft_8k): 1,525 -> 1,502 (-23; tổng -55)\n1,194 train / 156 val / 152 test (0 overlap)" as g2
+ component "Tầng 3 — Prompt Alignment & Cross-Split Isolation\n(reasoning_sft_curated): 1,502 -> 1,332 (-170)\n1,027 train / 154 val / 151 test" as g3
+ component "Tầng 4 — Completion <= 3,072t & Total <= 4,608t\n(reasoning_sft_v2): 1,332 -> 1,100 (-232)\n847 train / 134 val / 119 test" as g4
+}
+
+package "4. Tinh chỉnh QLoRA, Đóng gói & Triển khai" {
+ component "Unsloth QLoRA trên Qwen/Qwen3.5-4B\n4-bit NF4 (VRAM < 22 GiB), đóng băng Vision encoder\nLoRA r=16, alpha=16, dropout=0.05, max_seq_length=8192" as qlora
+ component "Hợp nhất 16-bit -> Lượng tử hóa GGUF Q4_K_M\nNạp Ollama làm qwen3.5:4b-learnstep" as gguf
+ component "Đánh giá thực nghiệm\n30-case Benchmark | Held-out 4-case\nSmoke Compare (6-case) | Step3 Smoke (T=0.2 vs 0.6)" as eval
+}
+
+p_syn --> teacher
+p_real --> teacher
+teacher --> raw_traces
+raw_traces --> g1
+g1 --> g2
+g2 --> g3
+g3 --> g4
+g4 --> qlora : Tệp chuẩn cuối v2 (847/134/119)
+qlora --> gguf
+gguf --> eval
+phase1 ..> g2 : Tiền đề đối sánh dữ liệu SFT trực tiếp
+@enduml

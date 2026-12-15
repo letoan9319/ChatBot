@@ -1,8 +1,19 @@
 @startuml
 !include style.iuml
+left to right direction
 hide circle
-skinparam linetype ortho
-entity "public.document_chunks" as document_chunks {
+skinparam linetype polyline
+entity "app_private.knowledge_document_audit" as app_private_knowledge_document_audit {
+  * id : bigint <<PK>>
+  * actor_id : uuid
+  * document_id : uuid
+  * action : text
+  * created_at : timestamptz
+}
+entity "auth.users" as auth_users {
+  * id : uuid <<PK>>
+}
+entity "public.document_chunks" as public_document_chunks {
   * id : uuid <<PK>>
   * document_id : uuid <<FK>>
   * user_id : uuid <<FK>>
@@ -13,7 +24,25 @@ entity "public.document_chunks" as document_chunks {
   section : text
   paragraph : integer
 }
-entity "public.documents" as documents {
+entity "public.document_figures" as public_document_figures {
+  * id : uuid <<PK>>
+  * document_id : uuid <<FK>>
+  * user_id : uuid <<FK>>
+  * index_version : integer
+  * page : integer
+  * ordinal : integer
+  * kind : text
+  figure_label : text
+  * caption : text
+  * storage_path : text
+  * storage_provider : text
+  * mime_type : text
+  * width : integer
+  * height : integer
+  embedding : real[]
+  * created_at : timestamptz
+}
+entity "public.documents" as public_documents {
   * id : uuid <<PK>>
   * user_id : uuid <<FK>>
   * name : text
@@ -30,17 +59,17 @@ entity "public.documents" as documents {
   * created_at : timestamptz
   * embedding_profile : text
   * vector_collection : text
+  * storage_provider : text
 }
-entity "public.knowledge_documents" as knowledge_documents {
+entity "public.knowledge_documents" as public_knowledge_documents {
   * document_id : uuid <<PK>> <<FK>>
   * description : text
   * published_at : timestamptz
 }
-entity "auth.users" as users {
-  * id : uuid <<PK>>
-}
-users ||..o{ documents : user_id
-documents ||..o{ document_chunks : document_id
-users ||..o{ document_chunks : user_id
-documents ||--o| knowledge_documents : document_id
+auth_users ||..o{ public_documents : user_id
+public_documents ||..o{ public_document_chunks : document_id
+auth_users ||..o{ public_document_chunks : user_id
+public_documents ||..o{ public_document_figures : document_id
+auth_users ||..o{ public_document_figures : user_id
+public_documents ||--o| public_knowledge_documents : document_id
 @enduml

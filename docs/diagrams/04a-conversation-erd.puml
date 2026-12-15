@@ -1,20 +1,29 @@
 @startuml
 !include style.iuml
 hide circle
-skinparam linetype ortho
-entity "public.conversations" as conversations {
+skinparam linetype polyline
+entity "app_private.chat_request_log" as app_private_chat_request_log {
+  * job_id : uuid <<PK>>
+  * user_id : uuid <<FK>>
+  * created_at : timestamptz
+}
+entity "auth.users" as auth_users {
+  * id : uuid <<PK>>
+}
+entity "public.conversations" as public_conversations {
   * id : uuid <<PK>>
   * user_id : uuid <<FK>>
   * title : text
   * created_at : timestamptz
+  temporary_until : timestamptz
 }
-entity "public.document_chunks" as document_chunks {
+entity "public.document_chunks" as public_document_chunks {
   * id : uuid <<PK>>
 }
-entity "public.documents" as documents {
+entity "public.documents" as public_documents {
   * id : uuid <<PK>>
 }
-entity "public.message_sources" as message_sources {
+entity "public.message_sources" as public_message_sources {
   * id : uuid <<PK>>
   * message_id : uuid <<FK>>
   chunk_id : uuid <<FK>>
@@ -26,7 +35,7 @@ entity "public.message_sources" as message_sources {
   section : text
   paragraph : integer
 }
-entity "public.messages" as messages {
+entity "public.messages" as public_messages {
   * id : uuid <<PK>>
   * conversation_id : uuid <<FK>>
   * user_id : uuid <<FK>>
@@ -36,15 +45,18 @@ entity "public.messages" as messages {
   sequence : bigint
   * created_at : timestamptz
   generation_provider : text
+  * web_sources : jsonb
+  thinking_started_at : timestamptz
+  thinking_ms : integer
+  subject : text
+  thinking_content : text
 }
-entity "auth.users" as users {
-  * id : uuid <<PK>>
-}
-users ||..o{ conversations : user_id
-conversations ||..o{ messages : conversation_id
-users ||..o{ messages : user_id
-messages ||..o{ message_sources : message_id
-document_chunks |o..o{ message_sources : chunk_id
-documents ||..o{ message_sources : document_id
-users ||..o{ message_sources : user_id
+auth_users ||..o{ public_conversations : user_id
+public_conversations ||..o{ public_messages : conversation_id
+auth_users ||..o{ public_messages : user_id
+public_messages ||..o{ public_message_sources : message_id
+public_document_chunks |o..o{ public_message_sources : chunk_id
+public_documents ||..o{ public_message_sources : document_id
+auth_users ||..o{ public_message_sources : user_id
+auth_users ||..o{ app_private_chat_request_log : user_id
 @enduml

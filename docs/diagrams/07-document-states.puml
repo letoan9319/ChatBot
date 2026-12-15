@@ -1,10 +1,14 @@
 @startuml
 !include style.iuml
 hide empty description
-[*] --> uploading : app_upload_intent
-uploading --> queued : complete [file metadata hợp lệ] / enqueue ingest
+note top of uploading
+ Hỗ trợ PDF, DOCX (<= 20 MB)
+ và Ảnh câu hỏi PNG/JPG/WebP (<= 3 MB)
+end note
+[*] --> uploading : app_upload_intent (R2 / Supabase)
+uploading --> queued : complete [metadata và quota R2 hợp lệ] / enqueue ingest
 queued --> processing : Worker nhận ingest job
-processing --> ready : Index xong [lease, owner, version hợp lệ]
+processing --> ready : Index xong [chunks, figures, vector, lease/version hợp lệ]
 processing --> queued : Lỗi tạm thời [attempts < 3]
 processing --> failed : File không hợp lệ hoặc lỗi cuối
 queued --> failed : Job nhận lại đã hết attempts
@@ -15,6 +19,6 @@ processing --> deleting : DELETE
 ready --> deleting : DELETE
 failed --> deleting : DELETE
 deleting --> deleting : Cleanup lỗi / giữ trạng thái; retry job
-deleting --> deleted : Cleanup thành công / xóa file, vector, chunks
-deleted --> deleted : Quét lại file do upload token còn hạn
+deleting --> deleted : Cleanup thành công / xóa file R2/SB,\nfigures, vector Qdrant, chunks
+deleted --> deleted : Quét lại file đến mốc 3h05\n(upload_cleanup_after)
 @enduml

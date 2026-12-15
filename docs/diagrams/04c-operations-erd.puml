@@ -1,11 +1,56 @@
 @startuml
 !include style.iuml
 hide circle
-skinparam linetype ortho
-entity "public.documents" as documents {
+skinparam linetype polyline
+entity "app_private.admin_audit_log" as app_private_admin_audit_log {
+  * id : bigint <<PK>>
+  * actor_id : uuid
+  * action : text
+  * target_id : uuid
+  * detail : jsonb
+  * created_at : timestamptz
+}
+entity "app_private.storage_quota_limits" as app_private_storage_quota_limits {
+  * id : integer <<PK>>
+  * storage_free_tier_bytes : bigint
+  * storage_limit_bytes : bigint
+  * class_a_free_tier : bigint
+  * class_a_limit : bigint
+  * class_b_free_tier : bigint
+  * class_b_limit : bigint
+  * updated_at : timestamptz
+}
+entity "app_private.storage_usage_monthly" as app_private_storage_usage_monthly {
+  * month_key : text <<PK>>
+  * class_a_ops : bigint
+  * class_b_ops : bigint
+  * updated_at : timestamptz
+}
+entity "auth.users" as auth_users {
   * id : uuid <<PK>>
 }
-entity "public.jobs" as jobs {
+entity "public.course_lessons" as public_course_lessons {
+  * lesson_id : text <<PK>>
+  * body : text
+  * quiz : jsonb
+  * sources : jsonb
+  * status : text
+  updated_by : uuid <<FK>>
+  * updated_at : timestamptz
+  published_at : timestamptz
+}
+entity "public.course_progress" as public_course_progress {
+  * user_id : uuid <<PK>> <<FK>>
+  * lesson_id : text <<PK>>
+  * best_score : smallint
+  * attempts : integer
+  passed_at : timestamptz
+  * last_attempt_at : timestamptz
+}
+entity "public.documents" as public_documents {
+  * id : uuid <<PK>>
+}
+entity "public.jobs" as public_jobs {
   * id : uuid <<PK>>
   * user_id : uuid <<FK>>
   * kind : text
@@ -21,7 +66,7 @@ entity "public.jobs" as jobs {
   started_at : timestamptz
   finished_at : timestamptz
 }
-entity "public.learning_plans" as learning_plans {
+entity "public.learning_plans" as public_learning_plans {
   * id : uuid <<PK>>
   * user_id : uuid <<FK>>
   * mode : text
@@ -29,37 +74,64 @@ entity "public.learning_plans" as learning_plans {
   * revision : integer
   * created_at : timestamptz
 }
-entity "public.messages" as messages {
+entity "public.messages" as public_messages {
   * id : uuid <<PK>>
 }
-entity "public.profiles" as profiles {
+entity "public.practice_attempts" as public_practice_attempts {
+  * id : uuid <<PK>>
+  * user_id : uuid <<FK>>
+  * plan_id : uuid <<FK>>
+  * scope : text
+  * total : smallint
+  * correct : smallint
+  * items : jsonb
+  * created_at : timestamptz
+}
+entity "public.profiles" as public_profiles {
   * id : uuid <<PK>> <<FK>>
   * username : text <<UK>>
   * created_at : timestamptz
+  avatar_id : text
 }
-entity "public.study_activity_days" as study_activity_days {
+entity "public.study_activity_days" as public_study_activity_days {
   * user_id : uuid <<PK>> <<FK>>
   * study_date : date <<PK>>
   * first_completed_at : timestamptz
 }
-entity "public.user_roles" as user_roles {
+entity "public.study_cards" as public_study_cards {
+  * id : uuid <<PK>>
+  * user_id : uuid <<FK>>
+  * plan_id : uuid <<FK>>
+  * front : text
+  * back : text
+  * box : smallint
+  * due_on : date
+  * reviews : integer
+  * lapses : integer
+  last_reviewed_at : timestamptz
+  * created_at : timestamptz
+}
+entity "public.user_roles" as public_user_roles {
   * user_id : uuid <<PK>> <<FK>>
   * role : text <<PK>>
 }
-entity "auth.users" as users {
-  * id : uuid <<PK>>
-}
-entity "public.worker_heartbeats" as worker_heartbeats {
+entity "public.worker_heartbeats" as public_worker_heartbeats {
   * id : text <<PK>>
   * last_seen : timestamptz
   * ai_provider : text
   * chat_fallback_enabled : boolean
 }
-users ||--o| profiles : id
-users ||--o{ user_roles : user_id
-users ||..o{ learning_plans : user_id
-users ||--o{ study_activity_days : user_id
-users ||..o{ jobs : user_id
-documents |o..o{ jobs : document_id
-messages |o..o{ jobs : message_id
+auth_users ||--o| public_profiles : id
+auth_users ||--o{ public_user_roles : user_id
+auth_users ||..o{ public_learning_plans : user_id
+auth_users ||..o{ public_study_cards : user_id
+public_learning_plans ||..o{ public_study_cards : plan_id
+auth_users ||..o{ public_practice_attempts : user_id
+public_learning_plans ||..o{ public_practice_attempts : plan_id
+auth_users |o..o{ public_course_lessons : updated_by
+auth_users ||--o{ public_course_progress : user_id
+auth_users ||--o{ public_study_activity_days : user_id
+auth_users ||..o{ public_jobs : user_id
+public_documents |o..o{ public_jobs : document_id
+public_messages |o..o{ public_jobs : message_id
 @enduml

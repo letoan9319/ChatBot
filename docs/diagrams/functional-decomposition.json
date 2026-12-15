@@ -110,19 +110,25 @@
           "label": "Xử lý và lập chỉ mục tài liệu",
           "children": [
             {
-              "label": "Trích xuất văn bản PDF / DOCX"
+              "label": "Trích xuất văn bản PDF / DOCX và ảnh (OCR)"
             },
             {
-              "label": "Chia đoạn và giữ vị trí nguồn"
+              "label": "Chuyển PDF scan và công thức qua MinerU"
             },
             {
-              "label": "Tạo embedding và ghi chỉ mục vector"
+              "label": "Trích xuất hình minh họa SGK (embedded và page_snapshot)"
             },
             {
-              "label": "Lưu các đoạn văn bản và kết quả xử lý"
+              "label": "Chia đoạn theo trang, mục, đoạn văn và giữ vị trí nguồn"
+            },
+            {
+              "label": "Tạo embedding BGE-M3 / OpenRouter và ghi chỉ mục vector"
+            },
+            {
+              "label": "Lưu chunks, figures và kết quả xử lý vào PostgreSQL"
             }
           ],
-          "evidence": "services/worker/src/study_worker/documents.py; services/worker/src/study_worker/main.py"
+          "evidence": "services/worker/src/study_worker/documents.py; mineru_runner.py; figures.py; question_image.py; main.py"
         }
       ],
       "evidence": "docs/document-repository.md"
@@ -195,22 +201,28 @@
           "evidence": "apps/web/src/components/study-workspace.tsx"
         },
         {
-          "label": "Xử lý câu hỏi theo nguồn",
+          "label": "Xử lý câu hỏi theo nguồn và chế độ học",
           "children": [
             {
-              "label": "Truy xuất các đoạn nguồn được phép"
+              "label": "Truy xuất lai Qdrant dense + PostgreSQL FTS và mở rộng stub"
             },
             {
-              "label": "Sắp xếp lại nguồn khi bật rerank"
+              "label": "Sắp xếp lại nguồn bằng Rerank / chuẩn hóa ngữ cảnh giáo trình"
             },
             {
-              "label": "Tạo context và sinh câu trả lời"
+              "label": "Tìm kiếm SearXNG / Wikipedia / Crossref / OpenAlex / Wikimedia Commons"
             },
             {
-              "label": "Kiểm tra nhãn trích dẫn / báo thiếu bằng chứng"
+              "label": "Đọc ảnh câu hỏi trực tiếp (Qwen Vision) hoặc OCR fallback"
+            },
+            {
+              "label": "Sinh suy luận (thinking stream), câu trả lời và biểu đồ STEM"
+            },
+            {
+              "label": "Kiểm tra nhãn trích dẫn, khôi phục thiếu nguồn và chèn hình minh họa"
             }
           ],
-          "evidence": "services/worker/src/study_worker/main.py; services/worker/src/study_worker/rag.py"
+          "evidence": "services/worker/src/study_worker/main.py; retrieval.py; rag.py; web_search.py; question_image.py; deploy_chat.py"
         }
       ],
       "evidence": "docs/architecture.md"
@@ -249,9 +261,18 @@
         {
           "label": "Gửi tin nhắn nhóm",
           "use_case": "NH-08"
+        },
+        {
+          "label": "Gửi ảnh câu hỏi (tối đa 512 KB) và bộ sticker trong nhóm"
+        },
+        {
+          "label": "Thả biểu cảm tin nhắn theo thành viên nhóm"
+        },
+        {
+          "label": "Kiểm duyệt và xóa nhóm học bởi quản trị viên"
         }
       ],
-      "evidence": "apps/web/src/components/study-groups.tsx; supabase/migrations/202610290001_community.sql"
+      "evidence": "apps/web/src/components/study-groups.tsx; supabase/migrations/202610290001_community.sql; 20261119155925_group_message_reactions.sql; 202611250001_group_moderation.sql"
     },
     {
       "label": "Theo dõi hoạt động học",
@@ -294,13 +315,16 @@
           "label": "Ghi nhận ngày học hợp lệ",
           "children": [
             {
-              "label": "Ghi ngày khi hoàn tất chat có nguồn"
+              "label": "Ghi nhận ngay khi người học gửi câu hỏi trong hội thoại"
             },
             {
-              "label": "Tính chuỗi ngày, kỷ lục và lịch tuần"
+              "label": "Ghi nhận khi ôn thẻ ghi nhớ Leitner hoặc nộp bài tự luyện"
+            },
+            {
+              "label": "Tính chuỗi ngày liên tiếp, kỷ lục và lịch hoạt động"
             }
           ],
-          "evidence": "supabase/migrations/202610220005_study_streaks.sql; supabase/migrations/202610300001_document_repository.sql"
+          "evidence": "supabase/migrations/202611250004_streak_on_question.sql; 202611300001_study_cards.sql; 202612010001_practice_attempts.sql"
         }
       ],
       "evidence": "docs/streaks.md"
@@ -383,7 +407,7 @@
       "evidence": "apps/web/src/components/study-settings.tsx; apps/web/src/components/use-study-preferences.ts"
     },
     {
-      "label": "Vận hành và bảo vệ xử lý",
+      "label": "Vận hành, quản trị và tối ưu mô hình",
       "children": [
         {
           "label": "Quản lý tài liệu chung",
@@ -408,52 +432,82 @@
           "evidence": "docs/document-repository.md; supabase/migrations/20261112150505_content_management.sql"
         },
         {
-          "label": "Điều phối công việc nền",
+          "label": "Quản trị RBAC và nội dung khóa học",
           "children": [
             {
-              "label": "Tiếp nhận và nhận xử lý công việc"
+              "label": "Phân quyền content_manager và kiểm duyệt nhóm trong Admin Console"
             },
             {
-              "label": "Giữ lease và cập nhật heartbeat"
+              "label": "Soạn thảo bằng AI, lưu nháp và công bố bài giảng tại /admin/course"
             },
             {
-              "label": "Thử lại khi lỗi / lưu trạng thái kết thúc"
-            },
-            {
-              "label": "Chọn provider AI và fallback theo cấu hình"
+              "label": "Ghi nhật ký kiểm toán quản trị và công bố nguồn"
             }
           ],
-          "evidence": "services/worker/src/study_worker/main.py; services/worker/src/study_worker/config.py; services/worker/src/study_worker/fallback.py"
+          "evidence": "apps/web/src/app/admin/actions.ts; apps/web/src/app/admin/course/page.tsx; supabase/migrations/202611260002_admin_rbac.sql; 202611280001_course_lessons.sql"
         },
         {
-          "label": "Kiểm soát truy cập và tính nhất quán",
+          "label": "Điều phối công việc nền và provider AI",
           "children": [
             {
-              "label": "Kiểm tra chủ sở hữu, thành viên và nguồn công bố"
+              "label": "Tiếp nhận và nhận xử lý công việc từ hàng đợi PGMQ"
             },
             {
-              "label": "Áp dụng quota và khóa idempotency"
+              "label": "Giữ lease và cập nhật heartbeat chung cùng worker OCR MinerU"
             },
             {
-              "label": "Kiểm tra phiên bản nguồn trước lưu kết quả"
+              "label": "Thử lại khi lỗi / lưu trạng thái kết thúc hoặc dừng theo yêu cầu"
             },
             {
-              "label": "Cấp URL có thời hạn cho tệp được phép"
+              "label": "Chọn provider Ollama / OpenRouter / Deploy.com và fallback đa tầng"
             }
           ],
-          "evidence": "apps/web/src/app/api/[[...path]]/route.ts; supabase/migrations/202610220001_initial.sql; services/worker/src/study_worker/main.py"
+          "evidence": "services/worker/src/study_worker/main.py; config.py; fallback.py; deploy_chat.py; mineru_runner.py"
+        },
+        {
+          "label": "Kiểm soát truy cập và hạn mức lưu trữ",
+          "children": [
+            {
+              "label": "Kiểm tra chủ sở hữu, thành viên nhóm và nguồn công bố qua RLS/RPC"
+            },
+            {
+              "label": "Áp dụng quota R2 90% free-tier (9 GB, 900k Class A, 9M Class B) và idempotency"
+            },
+            {
+              "label": "Kiểm tra phiên bản nguồn và nhật ký chat trước khi lưu kết quả"
+            },
+            {
+              "label": "Cấp URL SigV4 R2 hoặc Supabase signed URL có thời hạn"
+            }
+          ],
+          "evidence": "apps/web/src/app/api/[[...path]]/route.ts; apps/web/src/core/r2-storage.ts; supabase/migrations/202611280003_r2_storage_quota.sql"
         },
         {
           "label": "Dọn dữ liệu tài liệu bị xóa",
           "children": [
             {
-              "label": "Xóa tệp, vector và nội dung các đoạn"
+              "label": "Xóa tệp R2/Supabase, hình minh họa, vector Qdrant và chunks"
             },
             {
               "label": "Dọn upload bỏ dở / quét lại tệp phát sinh trễ"
             }
           ],
-          "evidence": "services/worker/src/study_worker/main.py"
+          "evidence": "services/worker/src/study_worker/main.py; services/worker/src/study_worker/r2.py"
+        },
+        {
+          "label": "Chưng cất tri thức và tinh chỉnh mô hình cục bộ",
+          "children": [
+            {
+              "label": "Thu thập prompt bank và chưng cất CoT từ DeepSeek-V4.1-Flash"
+            },
+            {
+              "label": "Lọc 4 tầng chất lượng dữ liệu SFT và chống rò rỉ tài liệu"
+            },
+            {
+              "label": "Huấn luyện QLoRA trên Qwen3.5-4B và đóng gói GGUF Q4_K_M"
+            }
+          ],
+          "evidence": "notebooks/scripts/train_reasoning_sft.py; notebooks/scripts/clean_reasoning_sft_v2.py; docs/evaluation.md"
         }
       ],
       "evidence": "docs/deployment.md"
@@ -462,137 +516,106 @@
       "label": "Học theo tiến trình",
       "children": [
         {
-          "label": "Thiết lập lộ trình học",
+          "label": "Thiết lập lộ trình học theo môn",
           "children": [
             {
-              "label": "Chọn môn học và mục tiêu đầu ra",
-              "status": "designed"
+              "label": "Chọn môn Giải tích, Đại số tuyến tính hoặc Vật lý đại cương"
             },
             {
-              "label": "Xác định kiến thức ban đầu",
-              "status": "designed"
+              "label": "Đặt mục tiêu đầu ra và nhịp học theo tuần"
             },
             {
-              "label": "Lập kế hoạch và nhịp học phù hợp",
-              "status": "designed"
+              "label": "Gắn nguồn tài liệu ưu tiên cho lộ trình"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/learning-plans.tsx; apps/web/src/core/learning-plan.ts"
         },
         {
-          "label": "Học lần lượt theo bài và chặng",
+          "label": "Học lần lượt theo 8 chương và 24 bài học",
           "children": [
             {
-              "label": "Nhận thứ tự bài và kiến thức tiên quyết",
-              "status": "designed"
+              "label": "Nhận thứ tự mở khóa bài học và điều kiện tiên quyết"
             },
             {
-              "label": "Học nội dung gắn với tài liệu nguồn",
-              "status": "designed"
+              "label": "Đọc bài giảng biên soạn hoặc hỏi AI trực tiếp theo mục tiêu bài"
             },
             {
-              "label": "Luyện tập và làm kiểm tra cuối bài",
-              "status": "designed"
+              "label": "Làm bài kiểm tra trắc nghiệm cuối bài (đạt từ 70% trở lên)"
             },
             {
-              "label": "Chuyển chặng khi đạt điều kiện hoàn thành",
-              "status": "designed"
+              "label": "Mở khóa bài tiếp theo trong giáo trình 72 bài toàn hệ thống"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/course-path.tsx; apps/web/src/core/course.ts; supabase/migrations/202611280001_course_lessons.sql"
         },
         {
-          "label": "Đánh giá và điều chỉnh tiến trình",
+          "label": "Đánh giá và theo dõi tiến độ lộ trình",
           "children": [
             {
-              "label": "Xem mức hoàn thành theo bài và chặng",
-              "status": "designed"
+              "label": "Xem tỷ lệ hoàn thành theo từng bài và từng chương"
             },
             {
-              "label": "Xác định phần kiến thức cần củng cố",
-              "status": "designed"
+              "label": "Lưu điểm cao nhất và số lượt làm bài trong course_progress"
             },
             {
-              "label": "Học bù và điều chỉnh kế hoạch",
-              "status": "designed"
+              "label": "Ôn lại bài giảng đã mở hoặc học bổ sung qua trợ giảng"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/course-path.tsx; supabase/migrations/202611280001_course_lessons.sql"
         }
       ],
-      "evidence": "docs/diagrams/learning-modes-proposal.md",
-      "status": "designed"
+      "evidence": "docs/learning-plans.md"
     },
     {
       "label": "Tự học",
       "children": [
         {
-          "label": "Xác định nội dung và mục tiêu tự học",
+          "label": "Xác định chủ đề, tài liệu và ghi chú tự học",
           "children": [
             {
-              "label": "Lựa chọn chủ đề và tài liệu tự học",
-              "status": "designed"
+              "label": "Lựa chọn môn học, chủ đề và gắn nguồn tài liệu riêng"
             },
             {
-              "label": "Đặt mục tiêu tự học",
-              "status": "designed"
+              "label": "Đặt mục tiêu và kế hoạch thời gian tự học"
             },
             {
-              "label": "Lập kế hoạch thời gian tự học",
-              "status": "designed"
+              "label": "Viết và chỉnh sửa ghi chú học tập theo kế hoạch"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/learning-plans.tsx; apps/web/src/core/learning-plan.ts"
         },
         {
-          "label": "Học và luyện tập",
+          "label": "Quản lý và ôn tập thẻ ghi nhớ Leitner",
           "children": [
             {
-              "label": "Ghi chú gắn với đoạn tài liệu",
-              "status": "designed"
+              "label": "Tạo thẻ thủ công hoặc sinh bộ thẻ bằng AI theo tài liệu"
             },
             {
-              "label": "Tạo tóm tắt và thẻ ghi nhớ",
-              "status": "designed"
+              "label": "Ôn tập giãn cách 5 hộp Leitner theo chu kỳ 1, 3, 7, 16, 35 ngày"
             },
             {
-              "label": "Tự kiểm tra kiến thức theo chủ đề",
-              "status": "designed"
-            },
-            {
-              "label": "Hỏi trợ giảng theo nội dung đang học",
-              "status": "designed"
+              "label": "Theo dõi giới hạn 500 thẻ mỗi kế hoạch và 5000 thẻ mỗi tài khoản"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/flashcard-board.tsx; apps/web/src/core/study-cards.ts; supabase/migrations/202611300001_study_cards.sql"
         },
         {
-          "label": "Ôn tập và theo dõi kết quả",
+          "label": "Tự kiểm tra kiến thức và theo dõi kết quả",
           "children": [
             {
-              "label": "Tự đánh giá mức độ đạt mục tiêu",
-              "status": "designed"
+              "label": "Sinh đề tự luyện trắc nghiệm 5–15 câu bằng AI theo phạm vi"
             },
             {
-              "label": "Lập lịch ôn lại kiến thức cần nhớ",
-              "status": "designed"
+              "label": "Chấm điểm, xem giải thích chi tiết từng câu sai và hỏi lại AI"
             },
             {
-              "label": "Xem lại ghi chú và các lần tự kiểm tra",
-              "status": "designed"
+              "label": "Lưu lịch sử tối đa 50 lượt kiểm tra mỗi kế hoạch"
             }
           ],
-          "evidence": "docs/diagrams/learning-modes-proposal.md",
-          "status": "designed"
+          "evidence": "apps/web/src/components/plan-practice.tsx; apps/web/src/core/self-study-ai.ts; supabase/migrations/202612010001_practice_attempts.sql"
         }
       ],
-      "evidence": "docs/diagrams/learning-modes-proposal.md",
-      "status": "designed"
+      "evidence": "docs/learning-plans.md"
     }
   ],
   "evidence": "docs/diagrams/use-cases.md"

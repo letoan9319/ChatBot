@@ -1,0 +1,59 @@
+\section{GIỚI THIỆU}
+
+\subsection{Đặt vấn đề}
+
+Trong bối cảnh giáo dục đại học hiện đại tại Việt Nam, các học phần toán và khoa học cơ bản ở năm thứ nhất và năm thứ hai -- đặc biệt là \textbf{Giải tích}, \textbf{Đại số tuyến tính} và \textbf{Vật lý đại cương} -- đóng vai trò nền tảng cho toàn bộ khối ngành kỹ thuật và công nghệ. Tuy nhiên, quá trình tự học các môn học này thường gặp nhiều rào cản thực tế. Giáo trình đại học chứa mật độ cao các định nghĩa hình thức, hệ ký hiệu chuyên biệt, công thức LaTeX phức tạp cùng đồ thị và hình vẽ minh họa, khiến sinh viên gặp khó khăn khi tự tra cứu, liên kết kiến thức giữa nhiều tài liệu hoặc kiểm tra lại bước giải sai của bản thân.
+
+Sự phát triển nhanh chóng của các mô hình ngôn ngữ lớn (LLM) mở ra cơ hội xây dựng trợ giảng ảo hỗ trợ học tập 24/7. Tuy vậy, việc sử dụng trực tiếp các chatbot AI thương mại tổng quát vào học tập đại cương bộc lộ năm hạn chế cốt lõi:
+\begin{enumerate}
+  \item \textbf{Ảo giác kiến thức và thiếu trích dẫn kiểm chứng:} Mô hình tổng quát thường tự tin sinh ra công thức hoặc phát biểu sai lệch so với giáo trình của nhà trường, đồng thời không dẫn chiếu tới trang hay đoạn văn bản gốc để người học đối chiếu.
+  \item \textbf{Phản tác dụng sư phạm khi giải hộ bài tập:} Thay vì hướng dẫn tư duy từng bước, chatbot thông thường có xu hướng xuất ra lời giải hoàn chỉnh và đáp án cuối cùng, làm giảm khả năng tự giải quyết vấn đề của sinh viên.
+  \item \textbf{Thiếu đồng bộ với ngữ cảnh học liệu đa định dạng:} Sinh viên thường học từ bộ giáo trình PDF/DOCX nội bộ hoặc chụp ảnh đề bài tập, trong khi các mô hình chỉ dựa trên văn bản thuần khó giữ nguyên định dạng ký hiệu toán học hoặc đọc chính xác ảnh đề bài tiếng Việt.
+  \item \textbf{Rào cản chi phí, quyền riêng tư và hạ tầng:} Gọi API LLM thương mại liên tục tạo chi phí vận hành cao và rủi ro gửi tài liệu nội bộ ra ngoài, trong khi suy luận cục bộ lại bị giới hạn bởi dung lượng VRAM phổ thông (khoảng 6~GB trên laptop sinh viên).
+  \item \textbf{Thiếu một không gian học tập liên thông:} Việc hỏi đáp rời rạc không gắn liền với lộ trình chương mục, hệ thống thẻ ghi nhớ ôn tập ngắt quãng, bài tự kiểm tra và thảo luận nhóm học tập.
+\end{enumerate}
+
+Xuất phát từ những vấn đề trên, dự án \textbf{LearnStep} được xây dựng nhằm tạo ra một hệ thống trợ giảng AI tiếng Việt chuyên biệt cho Giải tích, Đại số tuyến tính và Vật lý đại cương, kết hợp chặt chẽ kỹ thuật \textit{Retrieval-Augmented Generation (RAG)} lai có trích dẫn kiểm chứng, cơ chế hướng dẫn sư phạm Socratic, kiến trúc \textit{Hybrid Cloud--Local} tối ưu cho GPU 6~GB VRAM và một hệ sinh thái tự học toàn diện.
+
+\subsection{Mục tiêu nghiên cứu và phát triển}
+
+Dự án hướng tới các mục tiêu kỹ thuật và học thuật trọng tâm sau:
+\begin{itemize}
+  \item \textbf{Xây dựng kiến trúc phân tán an toàn và linh hoạt:} Tách biệt tầng giao diện và API không trạng thái trên đám mây (Next.js trên Vercel, xác thực và cơ sở dữ liệu PostgreSQL trên Supabase, lưu trữ đối tượng trên Cloudflare R2) với worker suy luận AI bất đồng bộ (Python, Qdrant, Ollama) thông qua hàng đợi PGMQ và cơ chế khóa thuê bao (\textit{lease/fencing}).
+  \item \textbf{Triển khai pipeline RAG lai có trích dẫn xác thực cho học liệu STEM tiếng Việt:} Hỗ trợ tải lên, trích xuất cấu trúc PDF/DOCX và hình ảnh giáo trình; kết hợp tìm kiếm vector dày đặc (\texttt{BGE-M3}, 1024 chiều) với tìm kiếm từ vựng tiếng Việt trên PostgreSQL; ràng buộc nhãn nguồn \texttt{[S1]}--\texttt{[S5]} và kiểm định hậu kiểm nhằm ngăn chặn trích dẫn bịa đặt.
+  \item \textbf{Thiết kế trợ giảng sư phạm Socratic và hỗ trợ đa phương thức:} Tự động phân biệt câu hỏi khái niệm (giải thích ngắn gọn theo nguồn) và bài tập tính toán/chứng minh (gợi ý từng bước, không làm lộ đáp án cuối), tích hợp nhận diện ảnh đề bài bằng Vision OCR và chế độ suy luận từng bước (\textit{thinking stream}).
+  \item \textbf{Phát triển hệ sinh thái học tập khép kín và bảo mật đa người dùng:} Cung cấp kho tài liệu chung/riêng phân quyền qua Row-Level Security (RLS) và RPC, lộ trình 8 chương theo môn học, kế hoạch tự học với thẻ ghi nhớ Leitner, đề luyện tập chấm phía máy chủ, chuỗi ngày học và nhóm học tập.
+  \item \textbf{Thực nghiệm, đo kiểm toàn diện và thử nghiệm tinh chỉnh mô hình:} Xây dựng bộ kiểm thử tự động (Web, PostgreSQL nhúng PGlite, Python worker), chạy benchmark thực tế trên GPU 6~GB VRAM trước/sau tối ưu pipeline và đánh giá định lượng hiệu quả tinh chỉnh mô hình \texttt{Qwen3.5-4B} theo hướng chưng cất suy luận (\textit{reasoning SFT}).
+\end{itemize}
+
+\subsection{Câu hỏi nghiên cứu và bài toán kỹ thuật}
+
+Quá trình thực hiện dự án tập trung giải quyết ba câu hỏi cốt lõi:
+\begin{enumerate}
+  \item \textbf{Truy xuất lai và kiểm soát trích dẫn:} Làm thế nào để kết hợp nhúng ngữ nghĩa đa ngôn ngữ và đối khớp từ vựng tiếng Việt nhằm đạt độ phủ truy xuất cao trên tài liệu STEM có ký hiệu toán, đồng thời ngăn mô hình ngôn ngữ nhỏ (4 tỷ tham số) gắn nhầm nhãn trích dẫn lên dữ kiện đề bài hoặc bịa nguồn?
+  \item \textbf{Vận hành đa phương thức trong giới hạn 6~GB VRAM:} Làm thế nào để thiết kế hàng đợi bất đồng bộ, quản lý nạp/giải phóng mô hình (\texttt{bge-m3} và \texttt{qwen3.5:4b-q4\_K\_M}) cùng xử lý ảnh đề bài và trích xuất hình giáo trình sao cho không tràn bộ nhớ VRAM, chịu lỗi khi ngắt kết nối và giữ độ trễ đáp ứng hợp lý?
+  \item \textbf{Tối ưu hóa pipeline so với tinh chỉnh LoRA/SFT:} Giữa tối ưu hóa kỹ thuật RAG/prompt và tinh chỉnh trọng số bằng phương pháp chưng cất chuỗi suy luận (\textit{reasoning distillation} + LoRA) trên mô hình 4B lượng tử hóa 4-bit, phương pháp nào cải thiện chất lượng câu trả lời và độ trễ tốt hơn, đồng thời những đánh đổi nào phát sinh trên các bài toán suy luận dài?
+\end{enumerate}
+
+\subsection{Phạm vi và tiến trình phát triển dự án}
+
+Hệ thống LearnStep được phát triển liên tục từ tháng 10/2026 đến tháng 12/2026 qua \textbf{95 commit} trên kho mã nguồn Git và \textbf{33 tệp migration} cơ sở dữ liệu PostgreSQL. Bảng~\ref{tab:project-timeline} tóm tắt các cột mốc chính trong vòng đời phát triển dự án.
+
+\begin{table}[H]
+\centering
+\caption{Các cột mốc phát triển chính của hệ thống LearnStep (10/2026--12/2026)}
+\label{tab:project-timeline}
+\begin{tabularx}{\textwidth}{L{2.8cm} L{4.2cm} Y}
+\toprule
+\textbf{Giai đoạn} & \textbf{Phân hệ trọng tâm} & \textbf{Kết quả kỹ thuật chính} \\
+\midrule
+22/10--29/10/2026 & Nền tảng MVP và bảo mật CI/CD & Hoàn thiện xác thực SSR, RLS/RPC, hàng đợi PGMQ, kho tài liệu cá nhân, RAG Ollama + Qdrant, chế độ dự phòng OpenRouter, chuỗi ngày học (streak), nhóm học tập và thông báo. Thiết lập 5 quy trình CI/quét bảo mật tự động. \\
+\addlinespace
+30/10--16/11/2026 & Kho tài liệu chung, lộ trình học và OCR & Bổ sung phân quyền \texttt{content\_manager}, trang quản lý kho chung, tra cứu kho chung tự động, chế độ tìm kiếm web/nghiên cứu, kế hoạch học tập và trình đọc văn bản OCR/PDF. \\
+\addlinespace
+19/11--28/11/2026 & Trải nghiệm hội thoại, ảnh đề bài và tối ưu R2/GPU & Hỗ trợ ảnh/cảm xúc nhóm học, dừng/xóa chat, bộ nhớ hội thoại đa lượt, luồng suy luận (\textit{thinking stream}), RBAC quản trị, lộ trình học 8 chương, chuyển lưu trữ sang Cloudflare R2 với chốt chặn 90\%, và lưu ảnh đề bài dạng gốc. \\
+\addlinespace
+29/11--12/12/2026 & Học liệu tương tác, hình minh họa, ôn tập và SFT & Bổ sung trích xuất hình minh họa từ giáo trình PDF, thẻ ghi nhớ Leitner, sinh thẻ/đề luyện tập bằng AI, bảng lật thẻ thống nhất, sửa lỗi hiển thị LaTeX, cùng chuỗi thực nghiệm benchmark và tinh chỉnh \texttt{Qwen3.5-4B}. \\
+\bottomrule
+\end{tabularx}
+\end{table}

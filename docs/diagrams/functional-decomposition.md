@@ -1,7 +1,7 @@
 # Sơ đồ phân rã chức năng toàn hệ thống LearnStep
 
-Cập nhật ngày 02/11/2026. Sơ đồ thiết kế tổng thể gồm **10 nhánh chính,
-138 nút chức năng**, bao gồm Học theo tiến trình và Tự học.
+Sơ đồ tổng thể hiện hành gồm **10 nhánh chính,
+153 nút chức năng** (trong đó cả hai phương thức Học theo tiến trình và Tự học đã được triển khai đầy đủ).
 Toàn bộ các nhánh dùng cùng ký pháp và màu xanh nhạt trên nền trắng.
 
 ## Bản khái quát
@@ -44,8 +44,7 @@ với chuỗi ngày hoạt động. [Mô tả phương thức học](learning-mo
   Nhánh 2.2 là đọc và chọn nguồn chung của người học.
 - Tài liệu cá nhân chỉ chủ sở hữu quản lý; nguồn chung cần được công bố và ready.
   Đọc/gửi tin nhóm yêu cầu là thành viên; chủ nhóm hiện chưa được rời nhóm.
-- Hoàn tất hồ sơ chỉ chọn username ban đầu. Ngày học được ghi phía server khi
-  hoàn tất chat có nguồn; người học không có chức năng tự điểm danh hoặc sửa lịch.
+- **Hoàn tất hồ sơ chỉ chọn username và avatar ban đầu.** Ngày học được ghi phía server ngay khi người học gửi câu hỏi (`record_question_study_day`), ôn thẻ ghi nhớ Leitner hoặc nộp bài tự luyện; người học không tự sửa lịch sử chuỗi ngày.
 - Rerank và fallback chỉ chạy khi cấu hình tương ứng được bật. Kiểm tra nhãn
   trích dẫn không tự xác nhận nội dung trả lời là đúng về mặt ngữ nghĩa.
 - Một số thao tác dùng cùng implementation ở nhiều ngữ cảnh (hỏi đáp mới và lịch
@@ -176,10 +175,8 @@ server không được đặt thành use case người học riêng.
 
 ```powershell
 python docs/diagrams/generate.py
-node docs/diagrams/render.cjs
 ```
 
 `functional-decomposition.py` tổng hợp các use case hiện hành cùng phạm vi
-worker/RPC và hai phương thức học thành JSON và ba nguồn PlantUML. Sau đó generate.py dựng SVG và
-render.cjs xuất PNG. Không có header/footer trang trí. Sơ đồ thể hiện phạm vi thiết kế tổng thể của hệ thống.
+worker/RPC, hai phương thức học và pipeline chưng cất DeepSeek thành JSON và ba nguồn PlantUML. Sau đó `generate.py` dựng toàn bộ SVG và PNG trực tiếp. Không có header/footer trang trí.
 Các sơ đồ không xác nhận trạng thái các dịch vụ production đang hoạt động.

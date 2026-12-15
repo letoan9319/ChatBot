@@ -5,49 +5,62 @@ participant "Browser" as B
 participant "Next.js API" as A
 database "PostgreSQL\nRPC + PGMQ" as D
 participant "Python worker" as W
-participant "Model adapter" as M
-participant "Qdrant" as Q
-B -> A : POST conversations/{id}/messages\n(question, 1–5 documentIds, key)
+participant "Retrieval & Web\n(Qdrant + SearXNG/APIs)" as R
+participant "Model adapter\n(Ollama / Deploy / OR)" as M
+B -> A : POST conversations/{id}/messages\n(question, 1–5 documentIds, mode, subject, key)
 A -> D : app_send_message / session đã xác thực
-D -> D : Kiểm tra owner hội thoại, quyền nguồn ready, quota;\ntransaction lưu messages + job + owners/versions + queue
+activate D
+D -> D : Kiểm tra owner, nguồn ready, quota chat_request_log;\ntransaction lưu messages + job + owners/versions + pgmq.send
+note over D : Trigger record_question_study_day\nAFTER INSERT ON messages (role='user')\nghi nhận ngày học ngay khi gửi câu hỏi
 D --> A : job
+deactivate D
 A --> B : 202 Accepted
 par Xử lý bất đồng bộ của worker
-W -> D : pgmq.read + claim; lấy nguồn và lịch sử
-D --> W : job + documents + tối đa 6 messages
-W -> W : Kiểm tra quyền hiện tại, owner, version, embedding profile
-W -> M : embed(query gồm câu hỏi và phần câu trước)
-M --> W : query vector
-W -> Q : search với từng bộ owner + document + version
-Q --> W : candidate point IDs + payloads
-W -> D : Đọc lại canonical chunks; kiểm tra quyền và version
-D --> W : Các chunks hợp lệ
-opt OpenRouter với RERANK_MODEL
- W -> M : rerank(query, canonical candidates)
- M --> W : Candidates đã sắp xếp
-end
-W -> W : build_prompt / ngân sách context
-alt Không có context đủ điều kiện
- W -> W : answer = thông báo thiếu bằng chứng
-else Có context
- W -> M : generate(prompt)
- loop Mỗi phần nội dung trả về
-  M --> W : token
-  opt Đủ khoảng flush và quyền/lease còn hợp lệ
-   W -> D : save_partial / nội dung đang sinh
-  end
+ W -> D : pgmq.read + claim; lấy nguồn và lịch sử
+ D --> W : job + documents + tối đa 24 messages (2400t)
+ W -> W : Kiểm tra quyền, version, profile;\nrewrite_query (sliding context)
+ W -> M : embed(rewritten query)
+ M --> W : query vector 1024d
+ par Truy xuất lai (Hybrid Retrieval)
+  W -> R : Qdrant dense search theo owner + doc + index_version
+  R --> W : dense candidates
+  W -> D : PostgreSQL lexical_search_chunks (FTS)\n+ carry_over_chunks (tối đa 2 nguồn kề trước)
+  D --> W : lexical + verified canonical chunks
  end
- W -> W : validate_citations(answer, selected)
-end
-W -> D : Transaction: kiểm tra lại lease/quyền/version;\ncompleted message + sources + finish + archive
-D -> D : Trigger thông báo; ghi ngày học nếu có nguồn
-D --> W : Commit
+ W -> W : expand_stub_chunks + rerank_curriculum_candidates
+ opt Chế độ search/research hoặc tự mở rộng khi kho chung thiếu ngữ cảnh
+  W -> R : SearXNG + Wikipedia + Crossref + OpenAlex\n+ Wikimedia Commons / SearXNG Images
+  R --> W : web_sources đã lọc domain + ảnh minh họa mở
+  W -> W : merge_curriculum_and_web (ưu tiên authority: curriculum)
+ end
+ opt Kèm Ảnh câu hỏi hoặc bật RERANK_MODEL
+  W -> M : question_vision (<=3 MB) / OpenRouter rerank
+  M --> W : Ảnh đầu vào / danh sách xếp hạng lại
+ end
+ W -> W : build_prompt theo ngân sách token\n(4800 / 5400 / 6200 tokens)
+ alt Không có ngữ cảnh đủ điều kiện
+  W -> W : answer = NO_EVIDENCE (hoặc thông báo nguồn web)
+ else Có ngữ cảnh hợp lệ
+  W -> M : generate(prompt, question_images, thinking_stream)
+  loop Stream thinking và tokens câu trả lời
+   M --> W : thinking token / answer token
+   opt Đủ chu kỳ flush và chưa bị USER_STOPPED
+    W -> D : save_partial (thinking_content / content)
+   end
+  end
+  opt Câu trả lời thiếu nhãn [S*]
+   W -> M : review_missing_citations (pass-2)
+  end
+  W -> W : close_visual_block + validate_citations\n+ select_document_figures (<=2 ảnh I1..I2: SGK trước, web sau)
+ end
+ W -> D : Transaction: kiểm tra lại lease/quyền/version;\ncompleted message (generation_provider, thinking_ms,\nweb_sources) + message_sources + archive PGMQ
+ D --> W : Commit / trigger thông báo
 else Polling độc lập với worker
-loop Chưa kết thúc job
- B -> A : GET messages / jobs
- A -> D : SELECT theo session / RLS
- D --> A : Nội dung + sources + trạng thái
- A --> B : JSON
-end
+ loop Chưa kết thúc job
+  B -> A : GET messages / jobs
+  A -> D : SELECT theo session / RLS
+  D --> A : content + thinking + sources + figures + status
+  A --> B : JSON
+ end
 end
 @enduml

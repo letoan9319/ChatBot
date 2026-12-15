@@ -44,28 +44,43 @@ def build_tree():
             node('Tra cứu và sử dụng tài liệu chung', use_cases('02c-shared-document-use-cases.puml'),
                  'supabase/migrations/202610300001_document_repository.sql'),
             node('Xử lý và lập chỉ mục tài liệu', leaves(
-                'Trích xuất văn bản PDF / DOCX', 'Chia đoạn và giữ vị trí nguồn',
-                'Tạo embedding và ghi chỉ mục vector', 'Lưu các đoạn văn bản và kết quả xử lý'),
-                 'services/worker/src/study_worker/documents.py; services/worker/src/study_worker/main.py'),
+                'Trích xuất văn bản PDF / DOCX và ảnh (OCR)',
+                'Chuyển PDF scan và công thức qua MinerU',
+                'Trích xuất hình minh họa SGK (embedded và page_snapshot)',
+                'Chia đoạn theo trang, mục, đoạn văn và giữ vị trí nguồn',
+                'Tạo embedding BGE-M3 / OpenRouter và ghi chỉ mục vector',
+                'Lưu chunks, figures và kết quả xử lý vào PostgreSQL'),
+                 'services/worker/src/study_worker/documents.py; mineru_runner.py; figures.py; question_image.py; main.py'),
         ], 'docs/document-repository.md'),
         node('Hỗ trợ hỏi đáp và hội thoại', [
             node('Hỏi đáp và đối chiếu trích dẫn', use_cases('02d-rag-use-cases.puml'),
                  'apps/web/src/components/study-workspace.tsx'),
             node('Tra cứu và tiếp tục hội thoại đã lưu', use_cases('02e-history-use-cases.puml'),
                  'apps/web/src/components/study-workspace.tsx'),
-            node('Xử lý câu hỏi theo nguồn', leaves(
-                'Truy xuất các đoạn nguồn được phép', 'Sắp xếp lại nguồn khi bật rerank',
-                'Tạo context và sinh câu trả lời', 'Kiểm tra nhãn trích dẫn / báo thiếu bằng chứng'),
-                 'services/worker/src/study_worker/main.py; services/worker/src/study_worker/rag.py'),
+            node('Xử lý câu hỏi theo nguồn và chế độ học', leaves(
+                'Truy xuất lai Qdrant dense + PostgreSQL FTS và mở rộng stub',
+                'Sắp xếp lại nguồn bằng Rerank / chuẩn hóa ngữ cảnh giáo trình',
+                'Tìm kiếm SearXNG / Wikipedia / Crossref / OpenAlex / Wikimedia Commons',
+                'Đọc ảnh câu hỏi trực tiếp (Qwen Vision) hoặc OCR fallback',
+                'Sinh suy luận (thinking stream), câu trả lời và biểu đồ STEM',
+                'Kiểm tra nhãn trích dẫn, khôi phục thiếu nguồn và chèn hình minh họa'),
+                 'services/worker/src/study_worker/main.py; retrieval.py; rag.py; web_search.py; question_image.py; deploy_chat.py'),
         ], 'docs/architecture.md'),
-        node('Hỗ trợ nhóm học tập', use_cases('02f-study-group-use-cases.puml'),
-             'apps/web/src/components/study-groups.tsx; supabase/migrations/202610290001_community.sql'),
+        node('Hỗ trợ nhóm học tập', [
+            *use_cases('02f-study-group-use-cases.puml'),
+            *leaves(
+                'Gửi ảnh câu hỏi (tối đa 512 KB) và bộ sticker trong nhóm',
+                'Thả biểu cảm tin nhắn theo thành viên nhóm',
+                'Kiểm duyệt và xóa nhóm học bởi quản trị viên'),
+        ], 'apps/web/src/components/study-groups.tsx; supabase/migrations/202610290001_community.sql; 20261119155925_group_message_reactions.sql; 202611250001_group_moderation.sql'),
         node('Theo dõi hoạt động học', [
             node('Cung cấp thông tin hoạt động học', use_cases('02h-learning-activity-use-cases.puml'),
                  'apps/web/src/components/study-overview.tsx; apps/web/src/components/study-streak.tsx'),
             node('Ghi nhận ngày học hợp lệ', leaves(
-                'Ghi ngày khi hoàn tất chat có nguồn', 'Tính chuỗi ngày, kỷ lục và lịch tuần'),
-                 'supabase/migrations/202610220005_study_streaks.sql; supabase/migrations/202610300001_document_repository.sql'),
+                'Ghi nhận ngay khi người học gửi câu hỏi trong hội thoại',
+                'Ghi nhận khi ôn thẻ ghi nhớ Leitner hoặc nộp bài tự luyện',
+                'Tính chuỗi ngày liên tiếp, kỷ lục và lịch hoạt động'),
+                 'supabase/migrations/202611250004_streak_on_question.sql; 202611300001_study_cards.sql; 202612010001_practice_attempts.sql'),
         ], 'docs/streaks.md'),
         node('Cung cấp thông báo trong ứng dụng', [
             node('Tra cứu và xử lý thông báo', use_cases('02g-notification-use-cases.puml'),
@@ -77,60 +92,71 @@ def build_tree():
         ], 'docs/community.md'),
         node('Tùy chỉnh trải nghiệm học', use_cases('02i-settings-use-cases.puml'),
              'apps/web/src/components/study-settings.tsx; apps/web/src/components/use-study-preferences.ts'),
-        node('Vận hành và bảo vệ xử lý', [
+        node('Vận hành, quản trị và tối ưu mô hình', [
             node('Quản lý tài liệu chung', use_cases('02j-publication-use-cases.puml'),
                  'docs/document-repository.md; supabase/migrations/20261112150505_content_management.sql'),
-            node('Điều phối công việc nền', leaves(
-                'Tiếp nhận và nhận xử lý công việc', 'Giữ lease và cập nhật heartbeat',
-                'Thử lại khi lỗi / lưu trạng thái kết thúc', 'Chọn provider AI và fallback theo cấu hình'),
-                 'services/worker/src/study_worker/main.py; services/worker/src/study_worker/config.py; services/worker/src/study_worker/fallback.py'),
-            node('Kiểm soát truy cập và tính nhất quán', leaves(
-                'Kiểm tra chủ sở hữu, thành viên và nguồn công bố',
-                'Áp dụng quota và khóa idempotency',
-                'Kiểm tra phiên bản nguồn trước lưu kết quả',
-                'Cấp URL có thời hạn cho tệp được phép'),
-                 'apps/web/src/app/api/[[...path]]/route.ts; supabase/migrations/202610220001_initial.sql; services/worker/src/study_worker/main.py'),
+            node('Quản trị RBAC và nội dung khóa học', leaves(
+                'Phân quyền content_manager và kiểm duyệt nhóm trong Admin Console',
+                'Soạn thảo bằng AI, lưu nháp và công bố bài giảng tại /admin/course',
+                'Ghi nhật ký kiểm toán quản trị và công bố nguồn'),
+                 'apps/web/src/app/admin/actions.ts; apps/web/src/app/admin/course/page.tsx; supabase/migrations/202611260002_admin_rbac.sql; 202611280001_course_lessons.sql'),
+            node('Điều phối công việc nền và provider AI', leaves(
+                'Tiếp nhận và nhận xử lý công việc từ hàng đợi PGMQ',
+                'Giữ lease và cập nhật heartbeat chung cùng worker OCR MinerU',
+                'Thử lại khi lỗi / lưu trạng thái kết thúc hoặc dừng theo yêu cầu',
+                'Chọn provider Ollama / OpenRouter / Deploy.com và fallback đa tầng'),
+                 'services/worker/src/study_worker/main.py; config.py; fallback.py; deploy_chat.py; mineru_runner.py'),
+            node('Kiểm soát truy cập và hạn mức lưu trữ', leaves(
+                'Kiểm tra chủ sở hữu, thành viên nhóm và nguồn công bố qua RLS/RPC',
+                'Áp dụng quota R2 90% free-tier (9 GB, 900k Class A, 9M Class B) và idempotency',
+                'Kiểm tra phiên bản nguồn và nhật ký chat trước khi lưu kết quả',
+                'Cấp URL SigV4 R2 hoặc Supabase signed URL có thời hạn'),
+                 'apps/web/src/app/api/[[...path]]/route.ts; apps/web/src/core/r2-storage.ts; supabase/migrations/202611280003_r2_storage_quota.sql'),
             node('Dọn dữ liệu tài liệu bị xóa', leaves(
-                'Xóa tệp, vector và nội dung các đoạn',
+                'Xóa tệp R2/Supabase, hình minh họa, vector Qdrant và chunks',
                 'Dọn upload bỏ dở / quét lại tệp phát sinh trễ'),
-                 'services/worker/src/study_worker/main.py'),
+                 'services/worker/src/study_worker/main.py; services/worker/src/study_worker/r2.py'),
+            node('Chưng cất tri thức và tinh chỉnh mô hình cục bộ', leaves(
+                'Thu thập prompt bank và chưng cất CoT từ DeepSeek-V4.1-Flash',
+                'Lọc 4 tầng chất lượng dữ liệu SFT và chống rò rỉ tài liệu',
+                'Huấn luyện QLoRA trên Qwen3.5-4B và đóng gói GGUF Q4_K_M'),
+                 'notebooks/scripts/train_reasoning_sft.py; notebooks/scripts/clean_reasoning_sft_v2.py; docs/evaluation.md'),
         ], 'docs/deployment.md'),
-        designed('Học theo tiến trình', [
-            node('Thiết lập lộ trình học', leaves(
-                'Chọn môn học và mục tiêu đầu ra',
-                'Xác định kiến thức ban đầu',
-                'Lập kế hoạch và nhịp học phù hợp'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-            node('Học lần lượt theo bài và chặng', leaves(
-                'Nhận thứ tự bài và kiến thức tiên quyết',
-                'Học nội dung gắn với tài liệu nguồn',
-                'Luyện tập và làm kiểm tra cuối bài',
-                'Chuyển chặng khi đạt điều kiện hoàn thành'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-            node('Đánh giá và điều chỉnh tiến trình', leaves(
-                'Xem mức hoàn thành theo bài và chặng',
-                'Xác định phần kiến thức cần củng cố',
-                'Học bù và điều chỉnh kế hoạch'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-        ]),
-        designed('Tự học', [
-            node('Xác định nội dung và mục tiêu tự học', leaves(
-                'Lựa chọn chủ đề và tài liệu tự học',
-                'Đặt mục tiêu tự học',
-                'Lập kế hoạch thời gian tự học'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-            node('Học và luyện tập', leaves(
-                'Ghi chú gắn với đoạn tài liệu',
-                'Tạo tóm tắt và thẻ ghi nhớ',
-                'Tự kiểm tra kiến thức theo chủ đề',
-                'Hỏi trợ giảng theo nội dung đang học'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-            node('Ôn tập và theo dõi kết quả', leaves(
-                'Tự đánh giá mức độ đạt mục tiêu',
-                'Lập lịch ôn lại kiến thức cần nhớ',
-                'Xem lại ghi chú và các lần tự kiểm tra'),
-                 'docs/diagrams/learning-modes-proposal.md'),
-        ]),
+        node('Học theo tiến trình', [
+            node('Thiết lập lộ trình học theo môn', leaves(
+                'Chọn môn Giải tích, Đại số tuyến tính hoặc Vật lý đại cương',
+                'Đặt mục tiêu đầu ra và nhịp học theo tuần',
+                'Gắn nguồn tài liệu ưu tiên cho lộ trình'),
+                 'apps/web/src/components/learning-plans.tsx; apps/web/src/core/learning-plan.ts'),
+            node('Học lần lượt theo 8 chương và 24 bài học', leaves(
+                'Nhận thứ tự mở khóa bài học và điều kiện tiên quyết',
+                'Đọc bài giảng biên soạn hoặc hỏi AI trực tiếp theo mục tiêu bài',
+                'Làm bài kiểm tra trắc nghiệm cuối bài (đạt từ 70% trở lên)',
+                'Mở khóa bài tiếp theo trong giáo trình 72 bài toàn hệ thống'),
+                 'apps/web/src/components/course-path.tsx; apps/web/src/core/course.ts; supabase/migrations/202611280001_course_lessons.sql'),
+            node('Đánh giá và theo dõi tiến độ lộ trình', leaves(
+                'Xem tỷ lệ hoàn thành theo từng bài và từng chương',
+                'Lưu điểm cao nhất và số lượt làm bài trong course_progress',
+                'Ôn lại bài giảng đã mở hoặc học bổ sung qua trợ giảng'),
+                 'apps/web/src/components/course-path.tsx; supabase/migrations/202611280001_course_lessons.sql'),
+        ], 'docs/learning-plans.md'),
+        node('Tự học', [
+            node('Xác định chủ đề, tài liệu và ghi chú tự học', leaves(
+                'Lựa chọn môn học, chủ đề và gắn nguồn tài liệu riêng',
+                'Đặt mục tiêu và kế hoạch thời gian tự học',
+                'Viết và chỉnh sửa ghi chú học tập theo kế hoạch'),
+                 'apps/web/src/components/learning-plans.tsx; apps/web/src/core/learning-plan.ts'),
+            node('Quản lý và ôn tập thẻ ghi nhớ Leitner', leaves(
+                'Tạo thẻ thủ công hoặc sinh bộ thẻ bằng AI theo tài liệu',
+                'Ôn tập giãn cách 5 hộp Leitner theo chu kỳ 1, 3, 7, 16, 35 ngày',
+                'Theo dõi giới hạn 500 thẻ mỗi kế hoạch và 5000 thẻ mỗi tài khoản'),
+                 'apps/web/src/components/flashcard-board.tsx; apps/web/src/core/study-cards.ts; supabase/migrations/202611300001_study_cards.sql'),
+            node('Tự kiểm tra kiến thức và theo dõi kết quả', leaves(
+                'Sinh đề tự luyện trắc nghiệm 5–15 câu bằng AI theo phạm vi',
+                'Chấm điểm, xem giải thích chi tiết từng câu sai và hỏi lại AI',
+                'Lưu lịch sử tối đa 50 lượt kiểm tra mỗi kế hoạch'),
+                 'apps/web/src/components/plan-practice.tsx; apps/web/src/core/self-study-ai.ts; supabase/migrations/202612010001_practice_attempts.sql'),
+        ], 'docs/learning-plans.md'),
     ], 'docs/diagrams/use-cases.md')
 
 
@@ -188,7 +214,7 @@ def main():
         for item, code, depth in rows:
             if filename == '13b-learning-modes-proposal':
                 if depth == 0:
-                    lines.append('* Phương thức học tập')
+                    lines.append('* Phương thức học tập đã triển khai')
                     continue
                 if code.split('.')[0] not in ('9', '10'):
                     continue

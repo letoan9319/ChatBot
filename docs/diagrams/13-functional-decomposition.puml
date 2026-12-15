@@ -47,7 +47,7 @@ wbsDiagram {
 ** 3. Hỗ trợ hỏi đáp và hội thoại
 ***< 3.1. Hỏi đáp và đối chiếu trích dẫn
 ***< 3.2. Tra cứu và tiếp tục hội thoại đã lưu
-***< 3.3. Xử lý câu hỏi theo nguồn
+***< 3.3. Xử lý câu hỏi theo nguồn và chế độ học
 ** 4. Hỗ trợ nhóm học tập
 ***< 4.1. Xem danh mục nhóm
 ***< 4.2. Tìm nhóm theo môn
@@ -57,6 +57,9 @@ wbsDiagram {
 ***< 4.6. Rời nhóm
 ***< 4.7. Đọc tin nhắn nhóm
 ***< 4.8. Gửi tin nhắn nhóm
+***< 4.9. Gửi ảnh câu hỏi (tối đa 512 KB) và bộ sticker trong nhóm
+***< 4.10. Thả biểu cảm tin nhắn theo thành viên nhóm
+***< 4.11. Kiểm duyệt và xóa nhóm học bởi quản trị viên
 ** 5. Theo dõi hoạt động học
 ***< 5.1. Cung cấp thông tin hoạt động học
 ***< 5.2. Ghi nhận ngày học hợp lệ
@@ -69,17 +72,19 @@ wbsDiagram {
 ***< 7.3. Chọn phím gửi câu hỏi
 ***< 7.4. Bật hoặc tắt tự cuộn
 ***< 7.5. Khôi phục cài đặt mặc định
-** 8. Vận hành và bảo vệ xử lý
+** 8. Vận hành, quản trị và tối ưu mô hình
 ***< 8.1. Quản lý tài liệu chung
-***< 8.2. Điều phối công việc nền
-***< 8.3. Kiểm soát truy cập và tính nhất quán
-***< 8.4. Dọn dữ liệu tài liệu bị xóa
+***< 8.2. Quản trị RBAC và nội dung khóa học
+***< 8.3. Điều phối công việc nền và provider AI
+***< 8.4. Kiểm soát truy cập và hạn mức lưu trữ
+***< 8.5. Dọn dữ liệu tài liệu bị xóa
+***< 8.6. Chưng cất tri thức và tinh chỉnh mô hình cục bộ
 ** 9. Học theo tiến trình
-***< 9.1. Thiết lập lộ trình học
-***< 9.2. Học lần lượt theo bài và chặng
-***< 9.3. Đánh giá và điều chỉnh tiến trình
+***< 9.1. Thiết lập lộ trình học theo môn
+***< 9.2. Học lần lượt theo 8 chương và 24 bài học
+***< 9.3. Đánh giá và theo dõi tiến độ lộ trình
 ** 10. Tự học
-***< 10.1. Xác định nội dung và mục tiêu tự học
-***< 10.2. Học và luyện tập
-***< 10.3. Ôn tập và theo dõi kết quả
+***< 10.1. Xác định chủ đề, tài liệu và ghi chú tự học
+***< 10.2. Quản lý và ôn tập thẻ ghi nhớ Leitner
+***< 10.3. Tự kiểm tra kiến thức và theo dõi kết quả
 @endwbs
