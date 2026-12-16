@@ -16,6 +16,7 @@ import { profileSchema, USERNAME_HELP } from "@/core/profile";
 import { avatarIds, stickerIds } from "@/core/pixel-packs";
 import { checkMutationRequest, readJsonBody, RequestError } from "@/core/request-security";
 import { appRoles, extractRoleNames, resolveUserPermissions } from "@/core/roles";
+import type { AiQuota } from "@/core/types";
 import {
   fileTypeMime,
   isImageFileType,
@@ -49,6 +50,18 @@ const failures: Record<string, [number, string]> = {
   INVALID_DOCUMENTS: [400, "Hãy chọn 1–5 tài liệu của bạn đã sẵn sàng."],
   INVALID_QUESTION: [400, "Câu hỏi phải có từ 1 đến 2.000 ký tự."],
   CHAT_BUSY: [409, "Bạn đang có một câu hỏi chờ xử lý."],
+  RATE_LIMIT_BURST: [
+    429,
+    "Bạn đang gửi quá nhanh (tối đa 1 yêu cầu mỗi 5 giây). Vui lòng đợi vài giây rồi thử lại.",
+  ],
+  RATE_LIMIT_5H: [
+    429,
+    "Bạn đã dùng hết 50 lượt AI trong 5 giờ gần nhất. Vui lòng đợi lượt hồi phục.",
+  ],
+  RATE_LIMIT_DAILY: [
+    429,
+    "Bạn đã dùng hết 100 lượt AI trong hôm nay (làm mới lúc 00:00 giờ Việt Nam).",
+  ],
   RATE_LIMIT: [429, "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau."],
   IDEMPOTENCY_CONFLICT: [409, "Mã yêu cầu đã được dùng cho nội dung khác."],
   INVALID_USERNAME: [400, USERNAME_HELP],
@@ -134,10 +147,43 @@ function check(error: { message: string } | null) {
   // Do not leak database details, SQL, credentials, or storage paths.
   throw new ApiError(500, "Không thể hoàn thành yêu cầu. Vui lòng thử lại.");
 }
-const json = (data: unknown, status = 200) =>
+const RATE_LIMIT_POLICY_HEADER = '"burst";q=1;w=5, "5h";q=50;w=18000, "daily";q=100;w=86400';
+
+function isAiQuota(value: unknown): value is AiQuota {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<AiQuota>;
+  return (
+    typeof candidate.exempt === "boolean" &&
+    typeof candidate.limited === "boolean" &&
+    typeof candidate.retry_after_seconds === "number" &&
+    Boolean(candidate.burst && typeof candidate.burst.remaining === "number") &&
+    Boolean(candidate.window_5h && typeof candidate.window_5h.remaining === "number") &&
+    Boolean(candidate.daily && typeof candidate.daily.remaining === "number")
+  );
+}
+
+function rateLimitHeaders(quota: AiQuota): Record<string, string> {
+  const nowMs = Date.now();
+  const delta = (iso: string | null) =>
+    iso ? Math.max(0, Math.ceil((Date.parse(iso) - nowMs) / 1000)) : 0;
+  const headers: Record<string, string> = {
+    "RateLimit-Policy": RATE_LIMIT_POLICY_HEADER,
+    RateLimit: [
+      `"burst";r=${quota.burst.remaining};t=${delta(quota.burst.reset_at)}`,
+      `"5h";r=${quota.window_5h.remaining};t=${delta(quota.window_5h.reset_at)}`,
+      `"daily";r=${quota.daily.remaining};t=${delta(quota.daily.reset_at)}`,
+    ].join(", "),
+  };
+  if (!quota.exempt && quota.retry_after_seconds > 0) {
+    headers["Retry-After"] = String(quota.retry_after_seconds);
+  }
+  return headers;
+}
+
+const json = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
   NextResponse.json(data, {
     status,
-    headers: { "Cache-Control": "private, no-store" },
+    headers: { "Cache-Control": "private, no-store", ...extraHeaders },
   });
 
 async function handle(request: NextRequest) {
@@ -558,11 +604,22 @@ async function handle(request: NextRequest) {
       return json({
         online: Boolean(data),
         ocrAvailable: ocrAvailable === true,
-        provider: ["openrouter", "ollama", "ollama_with_openrouter_fallback"].includes(provider) ? provider : null,
+        provider: ["openrouter", "ollama", "ollama_with_openrouter_fallback", "deploy", "deploy_with_ollama_fallback"].includes(provider) ? provider : null,
         activeChat: active && activeConversationId
           ? { id: active.id, conversation_id: activeConversationId, ...(activePayload?.temporary ? { temporary: true } : {}) }
           : null,
       });
+    }
+    if (resource === "quota" && method === "GET" && parts.length === 1) {
+      const { data, error } = await db.rpc("app_get_ai_quota");
+      if (error && ["PGRST202", "PGRST205", "42P01", "42883"].includes(error.code || "")) {
+        throw new ApiError(503, "Hạn mức AI chưa sẵn sàng. Vui lòng áp dụng migration mới nhất.");
+      }
+      check(error);
+      if (!isAiQuota(data)) {
+        throw new ApiError(503, "Hạn mức AI chưa sẵn sàng. Vui lòng áp dụng migration mới nhất.");
+      }
+      return json(data, 200, rateLimitHeaders(data));
     }
     if (resource === "documents") {
       if (method === "GET" && rawId && action === "figures" && parts.length === 4) {
@@ -813,6 +870,41 @@ async function handle(request: NextRequest) {
             ...(value.subject ? { p_subject: value.subject } : {}),
             ...(value.subject || retrievalMode !== "documents" ? { p_mode: retrievalMode } : {}),
           });
+          if (error) {
+            const rateCode = (["RATE_LIMIT_BURST", "RATE_LIMIT_5H", "RATE_LIMIT_DAILY"] as const).find(
+              (code) => error.message.includes(code),
+            );
+            if (rateCode) {
+              let quota: AiQuota | null = null;
+              try {
+                const { data: quotaData, error: quotaError } = await db.rpc("app_get_ai_quota");
+                if (!quotaError && isAiQuota(quotaData)) quota = quotaData;
+              } catch {
+                quota = null;
+              }
+              const retryAfter = quota && quota.retry_after_seconds > 0
+                ? quota.retry_after_seconds
+                : rateCode === "RATE_LIMIT_BURST"
+                  ? 5
+                  : undefined;
+              const headers: Record<string, string> = quota
+                ? rateLimitHeaders(quota)
+                : { "RateLimit-Policy": RATE_LIMIT_POLICY_HEADER };
+              if (retryAfter !== undefined && !headers["Retry-After"]) {
+                headers["Retry-After"] = String(retryAfter);
+              }
+              return json(
+                {
+                  error: failures[rateCode][1],
+                  code: rateCode,
+                  ...(retryAfter !== undefined ? { retryAfter } : {}),
+                  ...(quota ? { quota } : {}),
+                },
+                429,
+                headers,
+              );
+            }
+          }
           check(error);
           return json(data, 202);
         }

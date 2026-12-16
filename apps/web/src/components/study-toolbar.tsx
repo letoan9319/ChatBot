@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { StudyStreak } from "@/core/types";
+import type { AiQuota, StudyStreak, WorkerProvider } from "@/core/types";
 import type { UserPermissions } from "@/core/roles";
 import type { AvatarId } from "@/core/pixel-packs";
+import { AiQuotaBar } from "./ai-quota-bar";
 import { PixelAvatar } from "./pixel-avatar";
 import { ThemeToggle } from "./theme-provider";
 import { StreakFlame, StudyStreakCard } from "./study-streak";
@@ -12,15 +13,17 @@ import { NotificationCenter } from "./notification-center";
 import { SidebarIcon } from "./sidebar-icon";
 import styles from "./study-workspace.module.css";
 
-type Panel = "streak" | "status" | "account";
+type Panel = "streak" | "status" | "quota" | "account";
 
-export function StudyToolbar({ username, avatar, permissions, online, loading, provider, streak, streakError, title, subtitle, showStreak = true, onSignOut, onOpenConversation, onOpenGroup, onOpenSettings, onOpenGuide }: {
+export function StudyToolbar({ username, avatar, permissions, online, loading, provider, quota = null, quotaError = "", streak, streakError, title, subtitle, showStreak = true, onSignOut, onOpenConversation, onOpenGroup, onOpenSettings, onOpenGuide }: {
   username: string;
   avatar: AvatarId | null;
   permissions: UserPermissions;
   online: boolean;
   loading: boolean;
-  provider: string | null;
+  provider: WorkerProvider | string | null;
+  quota?: AiQuota | null;
+  quotaError?: string;
   streak: StudyStreak | null;
   streakError: string;
   title: string;
@@ -72,6 +75,16 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
           <span className={styles.statusLabel}>{status}</span>
           <span className={styles.statusShort} aria-hidden="true">AI</span>
         </button>
+        <AiQuotaBar
+          variant="toolbar"
+          quota={quota}
+          loading={loading}
+          error={quotaError}
+          expanded={panel === "quota"}
+          controlsId="toolbar-quota-panel"
+          buttonId="toolbar-quota"
+          onClick={() => toggle("quota")}
+        />
         {showStreak && <button type="button" className={styles.streakButton} id="toolbar-streak"
           aria-label={streak && !streakError ? `Chuỗi ${streak.current} ngày học, xem chi tiết` : "Xem chuỗi ngày học"}
           aria-expanded={panel === "streak"} aria-controls="toolbar-streak-panel"
@@ -102,11 +115,18 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
         <p>{loading ? "Đang kiểm tra kết nối với trợ giảng."
           : online ? "Bạn có thể tải tài liệu và đặt câu hỏi."
             : "Máy xử lý AI chưa kết nối. Bạn vẫn có thể xem lại hội thoại. Tài liệu và câu hỏi đang chờ sẽ tiếp tục khi máy hoạt động."}</p>
+        {provider === "deploy" && <p>AI sử dụng API Deploy để trả lời; embedding tài liệu và nhận dạng ảnh vẫn chạy cục bộ.
+          Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
+        {provider === "deploy_with_ollama_fallback" && <p>AI ưu tiên API Deploy và tự động chuyển về model cục bộ (Ollama)
+          nếu yêu cầu bị từ chối hoặc gián đoạn. Embedding tài liệu và nhận dạng ảnh vẫn chạy cục bộ.</p>}
         {provider === "openrouter" && <p>AI sử dụng dịch vụ bên ngoài để tạo embedding và trả lời. Với worker Render, OpenRouter tạo embedding và Deploy.com sinh câu trả lời.
           Tài liệu và lịch sử vẫn được lưu trong tài khoản của bạn. Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
         {provider === "ollama_with_openrouter_fallback" && <p>AI ưu tiên model cục bộ. Khi model không khả dụng, câu hỏi,
           lịch sử gần đây và các đoạn nguồn sẽ được gửi qua OpenRouter/NVIDIA để trả lời.
           Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
+      </section>
+      <section id="toolbar-quota-panel" className={styles.popover} hidden={panel !== "quota"} aria-label="Hạn mức yêu cầu AI">
+        <AiQuotaBar variant="popover" quota={quota} loading={loading} error={quotaError} />
       </section>
       <section id="toolbar-account-panel" className={`${styles.popover} ${styles.actionPanel} ${styles.accountPanel}`} hidden={panel !== "account"} aria-label="Tài khoản">
         <div className={styles.menuIdentityRow}>

@@ -189,10 +189,17 @@ if ($Mode -eq 'Local') {
         PYTHON_DOTENV_DISABLED = '1'; BGE_EMBEDDINGS_URL = ''
         CHAT_MODEL = 'qwen3.5:4b-q4_K_M'; EMBED_MODEL = 'bge-m3'
     }
-    foreach ($name in @('CHAT_MODEL', 'EMBED_MODEL')) {
+    foreach ($name in @('CHAT_MODEL', 'EMBED_MODEL', 'CHAT_FALLBACK_PROVIDER')) {
         if ($config[$name]) { $local[$name] = $config[$name] }
     }
-    foreach ($name in @('TOKENIZER_MODEL', 'TOKENIZER_PATH', 'RETRIEVAL_MIN_SCORE', 'SEARXNG_URL', 'OLLAMA_THINKING_MODEL', 'PDF_PARSER', 'OCR_MODEL',
+    if ($config['AI_PROVIDER'] -in @('ollama', 'deploy')) {
+        $local['AI_PROVIDER'] = $config['AI_PROVIDER']
+        if ($local['AI_PROVIDER'] -eq 'deploy' -and -not $config['CHAT_FALLBACK_PROVIDER']) {
+            $local['CHAT_FALLBACK_PROVIDER'] = 'ollama'
+        }
+    }
+    foreach ($name in @('DEPLOY_API_KEY', 'DEPLOY_CHAT_MODEL', 'DEPLOY_CHAT_URL', 'DEPLOY_CB_FAILURE_THRESHOLD', 'DEPLOY_CB_COOLDOWN_SECONDS',
+        'TOKENIZER_MODEL', 'TOKENIZER_PATH', 'RETRIEVAL_MIN_SCORE', 'SEARXNG_URL', 'OLLAMA_THINKING_MODEL', 'PDF_PARSER', 'OCR_MODEL',
         'PADDLE_OCR_DEVICE', 'TESSERACT_EXECUTABLE', 'TESSDATA_PREFIX', 'OCR_LLAMA_SERVER',
         'OCR_GGUF_MODEL', 'OCR_GGUF_MMPROJ', 'MINERU_PYTHON', 'MINERU_MODEL_PATH', 'MINERU_BATCH_SIZE')) {
         if ($config.ContainsKey($name)) { $local[$name] = $config[$name] }
@@ -216,7 +223,7 @@ try {
         $backup[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         Set-Item -LiteralPath "Env:$key" -Value ([string]$config[$key])
     }
-    if ((-not $config.AI_PROVIDER) -or $config.AI_PROVIDER -eq 'ollama') {
+    if ((-not $config.AI_PROVIDER) -or $config.AI_PROVIDER -in @('ollama', 'deploy')) {
         $ollama = (Get-Command ollama.exe).Source
         $ollamaUrl = if ($config.OLLAMA_URL) { $config.OLLAMA_URL.TrimEnd('/') } else { 'http://127.0.0.1:11434' }
         if (-not ([uri]$ollamaUrl).IsLoopback) { throw 'Ollama must use a loopback address.' }

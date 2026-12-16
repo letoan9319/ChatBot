@@ -8,23 +8,34 @@ from .openrouter import OutputLimit, ProviderError
 CHAT_URL = "https://api-cdn.deploy.com/api/v1/chat/completions"
 
 
-def generate(api_key, messages, *, research=False):
+def generate(api_key, messages, *, research=False, model=DEEPSEEK_FLASH, chat_url=None):
     if not api_key:
         raise ProviderError("Worker chưa được cấu hình DEPLOY_API_KEY.", permanent=True)
     response = httpx.post(
-        CHAT_URL,
+        chat_url or CHAT_URL,
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": DEEPSEEK_FLASH, "messages": messages, "stream": False,
+            "model": model or DEEPSEEK_FLASH, "messages": messages, "stream": False,
             "max_completion_tokens": RESEARCH_OUTPUT_TOKENS if research else 2048,
             "reasoning_effort": "none", "temperature": 0.2,
         },
         timeout=httpx.Timeout(150, connect=15),
     )
     if not response.is_success:
+        status = response.status_code
+        if status == 429:
+            try:
+                delay = min(300, max(15, int(response.headers.get("retry-after", "60"))))
+            except ValueError:
+                delay = 60
+            raise ProviderError(
+                "Deploy.com tạm thời từ chối hoặc vượt hạn mức yêu cầu (HTTP 429).",
+                permanent=False,
+                retry_after=delay,
+            )
         raise ProviderError(
-            f"Deploy.com từ chối yêu cầu sinh câu trả lời (HTTP {response.status_code}).",
-            permanent=response.status_code in (400, 401, 402, 403, 404, 422),
+            f"Deploy.com từ chối yêu cầu sinh câu trả lời (HTTP {status}).",
+            permanent=status in (400, 401, 402, 403, 404, 422),
         )
     try:
         choice = response.json()["choices"][0]

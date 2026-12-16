@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from study_worker.config import Settings
-from study_worker.fallback import ChatFallbackModels
+from study_worker.config import DEEPSEEK_FLASH, Settings
+from study_worker.fallback import ChatFallbackModels, DeployFallbackModels
 from study_worker.main import LostLease, Pipeline
 from study_worker.models import LocalModels, create_models
 from study_worker.openrouter import OpenRouterModels, ProviderError
@@ -253,3 +253,211 @@ def test_pipeline_clears_partial_and_records_only_the_fallback_answer(monkeypatc
     }})
     assert cleared == [""]
     assert writes == [("Complete remote answer [S1]", "openrouter", "answer")]
+
+
+def deploy_settings(**kwargs):
+    return Settings(
+        "db",
+        "https://example.supabase.co",
+        "service-placeholder",
+        "https://qdrant.example",
+        "qdrant-placeholder",
+        ai_provider="deploy",
+        chat_fallback="ollama",
+        deploy_api_key="deploy-placeholder",
+        **kwargs,
+    )
+
+
+def deploy_models(local_generate, *, clock=None, **kwargs):
+    value = DeployFallbackModels.__new__(DeployFallbackModels)
+    value.settings = deploy_settings(**kwargs)
+    value.local = SimpleNamespace(
+        generate=local_generate,
+        supports_question_vision=True,
+        supports_thinking_stream=True,
+        dimensions=1024,
+        tokenizer=object(),
+        embed=lambda *_, **__: [[1.0] * 1024],
+        count=lambda text: len(text.split()),
+        close=lambda: None,
+    )
+    value.http = SimpleNamespace()
+    value.tokenizer = value.local.tokenizer
+    value.dimensions = 1024
+    value.last_generation_provider = None
+    value._clock = clock or (lambda: 0.0)
+    value._consecutive_failures = 0
+    value._circuit_open_until = 0.0
+    return value
+
+
+def test_deploy_settings_load_defaults_fallback_and_preserves_bge_profile(monkeypatch):
+    monkeypatch.setattr("study_worker.config.load_dotenv", lambda *_: None)
+    for name in ("DATABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "QDRANT_URL", "QDRANT_API_KEY"):
+        monkeypatch.setenv(name, "placeholder")
+    monkeypatch.setenv("AI_PROVIDER", "deploy")
+    for name in (
+        "CHAT_FALLBACK_PROVIDER",
+        "DEPLOY_API_KEY",
+        "DEPLOY_CHAT_MODEL",
+        "CHAT_MODEL",
+        "EMBED_MODEL",
+        "RERANK_MODEL",
+        "OPENROUTER_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match="DEPLOY_API_KEY"):
+        Settings.load()
+    monkeypatch.setenv("DEPLOY_API_KEY", "deploy-key-placeholder")
+    loaded = Settings.load()
+    assert loaded.ai_provider == "deploy"
+    assert loaded.chat_fallback == "ollama"
+    assert loaded.deploy_chat_model == DEEPSEEK_FLASH
+    assert loaded.embedding_profile == "ollama:bge-m3"
+    assert loaded.collection == "study_bge_m3_v1"
+    assert loaded.question_vision_ocr_available is True
+
+    monkeypatch.setenv("CHAT_FALLBACK_PROVIDER", "openrouter")
+    with pytest.raises(ValueError, match="ollama or none"):
+        Settings.load()
+
+
+def test_factory_builds_deploy_fallback_adapter(monkeypatch):
+    monkeypatch.setattr("study_worker.fallback.DeployFallbackModels", lambda _: "deploy-first")
+    assert create_models(deploy_settings()) == "deploy-first"
+
+
+def test_deploy_healthy_response_skips_local_chat(monkeypatch):
+    monkeypatch.setattr(
+        "study_worker.deploy_chat.generate",
+        lambda *_args, **_kwargs: iter(["deploy answer [S1]"]),
+    )
+    value = deploy_models(lambda *_args, **_kwargs: pytest.fail("local chat called"))
+    assert "".join(value.generate([{"role": "user", "content": "q"}])) == "deploy answer [S1]"
+    assert value.last_generation_provider == "deploy"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ProviderError("HTTP 429", permanent=False, retry_after=40),
+        ProviderError("HTTP 403", permanent=True),
+        httpx.ReadTimeout("timed out"),
+        RuntimeError("empty"),
+    ],
+)
+def test_deploy_rejection_resets_and_falls_back_to_local_with_vision_and_thinking(monkeypatch, exc):
+    def fail_deploy(*_args, **_kwargs):
+        raise exc
+        yield
+
+    calls = []
+
+    def local_gen(messages, **kwargs):
+        calls.append((messages, kwargs))
+        yield "local fallback answer"
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", fail_deploy)
+    resets = []
+
+    def thinking(*_a):
+        return None
+
+    def thinking_tok(*_a):
+        return None
+
+    value = deploy_models(local_gen)
+    out = "".join(
+        value.generate(
+            [{"role": "user", "content": "q"}],
+            on_reset=lambda: resets.append(True),
+            on_thinking=thinking,
+            on_thinking_token=thinking_tok,
+            question_images=["img-b64"],
+        )
+    )
+    assert out == "local fallback answer"
+    assert resets == [True]
+    assert value.last_generation_provider == "ollama"
+    assert calls[0][1]["question_images"] == ["img-b64"]
+    assert calls[0][1]["on_thinking"] is thinking
+    assert calls[0][1]["on_thinking_token"] is thinking_tok
+
+
+def test_deploy_circuit_breaker_opens_on_429_and_recovers_after_cooldown(monkeypatch):
+    now = [100.0]
+    deploy_calls = []
+
+    def fake_deploy(*_args, **_kwargs):
+        deploy_calls.append(now[0])
+        if len(deploy_calls) == 1:
+            raise ProviderError("Deploy.com HTTP 429", permanent=False, retry_after=30)
+        yield "recovered deploy"
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", fake_deploy)
+    value = deploy_models(lambda *_args, **_kwargs: iter(["local"]), clock=lambda: now[0])
+
+    # 1st call hits Deploy -> 429 -> opens circuit for 30s -> local fallback
+    assert "".join(value.generate([])) == "local"
+    assert len(deploy_calls) == 1
+    assert value.last_generation_provider == "ollama"
+
+    # 10s later (inside 30s cooldown): skips Deploy completely and routes straight to local
+    now[0] = 110.0
+    assert "".join(value.generate([])) == "local"
+    assert len(deploy_calls) == 1
+    assert value.last_generation_provider == "ollama"
+
+    # After cooldown expires: probes Deploy and resets circuit breaker on success
+    now[0] = 135.0
+    assert "".join(value.generate([])) == "recovered deploy"
+    assert len(deploy_calls) == 2
+    assert value.last_generation_provider == "deploy"
+    assert value._consecutive_failures == 0
+    assert value._circuit_open_until == 0.0
+
+
+def test_deploy_circuit_breaker_opens_after_failure_threshold(monkeypatch):
+    now = [10.0]
+    deploy_calls = []
+
+    def fail_transient(*_args, **_kwargs):
+        deploy_calls.append(now[0])
+        raise httpx.ConnectError("upstream down")
+        yield
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", fail_transient)
+    value = deploy_models(
+        lambda *_args, **_kwargs: iter(["local"]),
+        clock=lambda: now[0],
+        deploy_cb_failure_threshold=2,
+        deploy_cb_cooldown_seconds=45.0,
+    )
+
+    assert "".join(value.generate([])) == "local"
+    assert value._circuit_open_until == 0.0
+    assert "".join(value.generate([])) == "local"
+    assert value._circuit_open_until == 55.0
+
+    now[0] = 25.0
+    assert "".join(value.generate([])) == "local"
+    assert len(deploy_calls) == 2
+
+
+def test_deploy_output_limit_after_content_does_not_fallback_or_trip_circuit(monkeypatch):
+    from study_worker.openrouter import OutputLimit
+
+    def truncated_deploy(*_args, **_kwargs):
+        yield "partial deploy"
+        raise OutputLimit()
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", truncated_deploy)
+    value = deploy_models(lambda *_args, **_kwargs: pytest.fail("should not fallback on OutputLimit"))
+    chunks = []
+    with pytest.raises(OutputLimit):
+        for chunk in value.generate([]):
+            chunks.append(chunk)
+    assert "".join(chunks) == "partial deploy"
+    assert value.last_generation_provider == "deploy"
+    assert value._consecutive_failures == 0

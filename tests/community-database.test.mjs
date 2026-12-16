@@ -57,6 +57,7 @@ before(async () => {
     "202612020001_document_figures.sql",
     "202612150001_security_and_figure_fixes.sql",
     "202612150002_original_documents.sql",
+    "202612160001_deploy_fallback_and_ai_quota.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -808,6 +809,7 @@ test("chat lifecycle protects ownership, retains partial answers, and expires te
   assert.equal(await rpc(owner, "app_stop_chat", [queued.id]), "stopped");
   assert.equal(await rpc(owner, "app_stop_chat", [queued.id]), "stopped");
 
+  await db.query("update app_private.chat_request_log set created_at = now() - interval '10 seconds' where user_id = $1", [owner]);
   const running = await rpc(owner, "app_send_message", [temporary, "Câu tạm", [], randomUUID(), "library"]);
   assert.equal(running.payload.temporary, true);
   await db.query("update jobs set status='running',lease_token=$2 where id=$1", [running.id, randomUUID()]);
@@ -832,6 +834,7 @@ test("chat lifecycle protects ownership, retains partial answers, and expires te
     [{ content: "Một phần", status: "stopped" }]);
   assert.equal((await db.query("select lease_token from jobs where id=$1", [running.id])).rows[0].lease_token, null);
 
+  await db.query("update app_private.chat_request_log set created_at = now() - interval '10 seconds' where user_id = $1", [owner]);
   const completed = await rpc(owner, "app_send_message", [temporary, "Câu sau", [], randomUUID(), "library"]);
   await db.query("update jobs set status='completed' where id=$1", [completed.id]);
   assert.equal(await rpc(owner, "app_stop_chat", [completed.id]), "completed");
@@ -1260,4 +1263,147 @@ test("a whole book is one selection, with private version snapshots and absolute
   await assert.rejects(rpc(admin,"app_get_document_ocr",[first]),/NOT_FOUND/);
   await assert.rejects(rpc(manager,"app_set_knowledge_publication",[first,true]),/DOCUMENT_NOT_PUBLISHABLE/);
   assert.equal(await rpc(owner,"app_set_knowledge_publication",[first,true]),true);
+});
+
+test("deploy worker heartbeat and multi-window AI rate limits + quota RPC enforce bounds and admin exemption", async () => {
+  const regular = await learner("quota_regular");
+  const other = await learner("quota_other");
+  const admin = await learner("quota_admin");
+  await db.query("insert into user_roles(user_id,role) values($1,'admin')", [admin]);
+
+  // Verify worker_heartbeats accepts 'deploy' and reports fallback state accurately.
+  const hbId = `deploy-${randomUUID()}`;
+  await db.query(
+    "insert into worker_heartbeats(id,last_seen,ai_provider,chat_fallback_enabled) values($1,now()+interval '5 seconds','deploy',false)",
+    [hbId],
+  );
+  assert.equal(await rpc(regular, "app_ai_provider"), "deploy");
+  await db.query("update worker_heartbeats set chat_fallback_enabled=true where id=$1", [hbId]);
+  assert.equal(await rpc(regular, "app_ai_provider"), "deploy_with_ollama_fallback");
+
+  // Anonymous users cannot inspect AI quota.
+  await db.exec("set role anon");
+  try {
+    await assert.rejects(db.query("select public.app_get_ai_quota()"), /permission denied/);
+  } finally {
+    await db.exec("reset role");
+  }
+
+  const conv = await rpc(regular, "app_create_conversation", [randomUUID()]);
+  const firstJob = await rpc(regular, "app_send_message", [conv, "Câu hỏi 1", [], randomUUID(), "library"]);
+  await db.query("update jobs set status='completed' where id=$1", [firstJob.id]);
+
+  // 1 req / 5s burst check immediately rejects a second distinct message.
+  await assert.rejects(
+    rpc(regular, "app_send_message", [conv, "Câu hỏi 2", [], randomUUID(), "library"]),
+    /RATE_LIMIT_BURST/,
+  );
+  const burstQuota = await rpc(regular, "app_get_ai_quota");
+  assert.equal(burstQuota.exempt, false);
+  assert.equal(burstQuota.limited, true);
+  assert.equal(burstQuota.blocked_by, "burst");
+  assert.ok(burstQuota.retry_after_seconds >= 1);
+  assert.equal(burstQuota.burst.remaining, 0);
+  assert.equal(burstQuota.window_5h.used, 1);
+  assert.equal(burstQuota.daily.used, 1);
+
+  // Other user's quota remains isolated.
+  const otherQuota = await rpc(other, "app_get_ai_quota");
+  assert.equal(otherQuota.limited, false);
+  assert.equal(otherQuota.daily.used, 0);
+
+  // Age first log past 5s -> next request succeeds.
+  await db.query("update app_private.chat_request_log set created_at=now()-interval '10 seconds' where user_id=$1", [regular]);
+  const secondJob = await rpc(regular, "app_send_message", [conv, "Câu hỏi 2", [], randomUUID(), "library"]);
+  await db.query("update jobs set status='completed' where id=$1", [secondJob.id]);
+  await db.query("update app_private.chat_request_log set created_at=now()-interval '10 seconds' where job_id=$1", [secondJob.id]);
+
+  // Seed 48 more logs inside 5h (total 50 within 5h, all > 10s ago) -> RATE_LIMIT_5H.
+  await db.query(
+    `insert into app_private.chat_request_log(job_id,user_id,created_at)
+     select gen_random_uuid(), $1, now() - interval '1 minute' - (g * interval '1 second')
+     from generate_series(1, 48) as g`,
+    [regular],
+  );
+  await assert.rejects(
+    rpc(regular, "app_send_message", [conv, "Câu hỏi 51", [], randomUUID(), "library"]),
+    /RATE_LIMIT_5H/,
+  );
+  const q5h = await rpc(regular, "app_get_ai_quota");
+  assert.equal(q5h.blocked_by, "window_5h");
+  assert.equal(q5h.window_5h.used, 50);
+  assert.equal(q5h.window_5h.remaining, 0);
+
+  // Yesterday's logs (before Vietnam 00:00) do not count toward today's daily quota.
+  const { vn_midnight: vnMidnight, past_5h: past5h } = (
+    await db.query(
+      `select ((now() at time zone 'Asia/Ho_Chi_Minh')::date::timestamp at time zone 'Asia/Ho_Chi_Minh') as vn_midnight,
+              (now() - ((now() at time zone 'Asia/Ho_Chi_Minh')::date::timestamp at time zone 'Asia/Ho_Chi_Minh')) > interval '5 hours 5 minutes' as past_5h`,
+    )
+  ).rows[0];
+  await db.query(
+    `insert into app_private.chat_request_log(job_id,user_id,created_at)
+     select gen_random_uuid(), $1, $2::timestamptz - (g * interval '1 minute')
+     from generate_series(1, 5) as g`,
+    [regular, vnMidnight],
+  );
+  const qBeforeMidnight = await rpc(regular, "app_get_ai_quota");
+  assert.equal(qBeforeMidnight.daily.used, 50);
+
+  if (past5h) {
+    // Move all 50 current-day entries earlier today (outside 5h window), add 50 more -> 100 daily, 49 in 5h -> RATE_LIMIT_DAILY.
+    await db.query(
+      "update app_private.chat_request_log set created_at = $2::timestamptz + interval '1 minute' where user_id = $1 and created_at >= $2::timestamptz",
+      [regular, vnMidnight],
+    );
+    await db.query(
+      `insert into app_private.chat_request_log(job_id,user_id,created_at)
+       select gen_random_uuid(), $1, now() - interval '2 minutes' - (g * interval '1 second')
+       from generate_series(1, 49) as g`,
+      [regular],
+    );
+    await db.query(
+      "insert into app_private.chat_request_log(job_id,user_id,created_at) values (gen_random_uuid(), $1, $2::timestamptz + interval '2 minutes')",
+      [regular, vnMidnight],
+    );
+    const qDaily = await rpc(regular, "app_get_ai_quota");
+    assert.equal(qDaily.window_5h.used, 49);
+    assert.equal(qDaily.daily.used, 100);
+    assert.equal(qDaily.daily.remaining, 0);
+    assert.equal(qDaily.blocked_by, "daily");
+    await assert.rejects(
+      rpc(regular, "app_send_message", [conv, "Câu hỏi 101", [], randomUUID(), "library"]),
+      /RATE_LIMIT_DAILY/,
+    );
+  }
+
+  // Admin account is exempt from burst, 5h, and daily limits while still tracking usage.
+  const adminConv = await rpc(admin, "app_create_conversation", [randomUUID()]);
+  await db.query(
+    `insert into app_private.chat_request_log(job_id,user_id,created_at)
+     select gen_random_uuid(), $1, now() - interval '1 second'
+     from generate_series(1, 100)`,
+    [admin],
+  );
+  const adminQuota = await rpc(admin, "app_get_ai_quota");
+  assert.equal(adminQuota.exempt, true);
+  assert.equal(adminQuota.limited, false);
+  assert.equal(adminQuota.blocked_by, null);
+  assert.equal(adminQuota.daily.used, 100);
+  const adminJob = await rpc(admin, "app_send_message", [adminConv, "Admin query", [], randomUUID(), "library"]);
+  assert.equal(adminJob.status, "queued");
+
+  // Log retention keeps entries under 48h and purges entries older than 48h.
+  const keepId = randomUUID();
+  const oldId = randomUUID();
+  await db.query(
+    "insert into app_private.chat_request_log(job_id,user_id,created_at) values ($1,$3,now()-interval '30 hours'), ($2,$3,now()-interval '49 hours')",
+    [keepId, oldId, other],
+  );
+  await db.exec("select app_private.purge_expired_chats()");
+  const retained = (
+    await db.query("select job_id from app_private.chat_request_log where job_id = any($1::uuid[])", [[keepId, oldId]])
+  ).rows.map((r) => r.job_id);
+  assert.deepEqual(retained, [keepId]);
+  await db.query("delete from worker_heartbeats where id=$1", [hbId]);
 });

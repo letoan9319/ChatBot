@@ -217,6 +217,7 @@ node_modules/
 !.env.openrouter.example
 !.env.fallback.example
 !.env.render.example
+!.env.deploy.example
 *.tsbuildinfo
 playwright-report/
 test-results/

@@ -49,9 +49,16 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
   let jobId: string | null = null;
   try {
     if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
-    const job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
-      question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
-    });
+    let job: { id: string };
+    try {
+      job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
+        question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
+      });
+    } finally {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("learnstep:quota-changed"));
+      }
+    }
     jobId = job.id;
     onJob?.(job.id);
     if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");

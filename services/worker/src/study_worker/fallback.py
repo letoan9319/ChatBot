@@ -1,11 +1,14 @@
-"""Keep BGE retrieval local; use NVIDIA chat only when local generation fails."""
+"""Fallback adapters for chat generation while keeping BGE-M3 retrieval local."""
 
 import logging
+import math
+import time
 
 import httpx
 
+from . import deploy_chat
 from .models import LocalModels
-from .openrouter import OpenRouterModels, ProviderError
+from .openrouter import OpenRouterModels, OutputLimit, ProviderError
 
 LOG = logging.getLogger("study_worker")
 
@@ -98,3 +101,149 @@ class ChatFallbackModels:
         self.primary.close()
         if self.remote is not None:
             self.remote.close()
+
+
+class DeployFallbackModels:
+    """Use Deploy.com API for chat generation and fall back to local Ollama on rejection."""
+
+    supports_thinking_progress = True
+
+    def __init__(self, settings, *, clock=None):
+        self.settings = settings
+        self.local = LocalModels(settings)
+        self.http = self.local.http
+        self.tokenizer = self.local.tokenizer
+        self.dimensions = self.local.dimensions
+        self.last_generation_provider = None
+        self._clock = clock or time.monotonic
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+
+    @property
+    def supports_question_vision(self):
+        return self.local.supports_question_vision
+
+    @property
+    def supports_thinking_stream(self):
+        return getattr(self.local, "supports_thinking_stream", False)
+
+    def prepare(self):
+        self.local.prepare(require_chat=False)
+        if self.settings.chat_fallback == "ollama":
+            installed = getattr(self.local, "_installed_models", None)
+            chat_model = getattr(self.settings, "chat_model", "")
+            if (
+                installed is not None
+                and chat_model
+                and chat_model not in installed
+                and f"{chat_model}:latest" not in installed
+            ):
+                LOG.warning("deploy_local_fallback_model_missing model=%s", chat_model)
+
+    def count(self, text):
+        return self.local.count(text)
+
+    def embed(self, texts, *, query=False):
+        return self.local.embed(texts, query=query)
+
+    def rerank(self, query, candidates):
+        return candidates
+
+    def _record_deploy_failure(self, exc):
+        self._consecutive_failures += 1
+        is_rate_or_permanent = isinstance(exc, ProviderError) and (
+            exc.permanent or "HTTP 429" in str(exc) or exc.retry_after != 60
+        )
+        if is_rate_or_permanent:
+            cooldown = min(300.0, max(15.0, float(exc.retry_after)))
+            self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
+        elif self._consecutive_failures >= self.settings.deploy_cb_failure_threshold:
+            cooldown = float(self.settings.deploy_cb_cooldown_seconds)
+            self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
+        LOG.warning(
+            "deploy_chat_fallback provider=ollama error_type=%s failures=%d",
+            type(exc).__name__,
+            self._consecutive_failures,
+        )
+
+    def generate(
+        self,
+        messages,
+        *,
+        on_reset=None,
+        research=False,
+        on_thinking=None,
+        on_thinking_token=None,
+        question_images=(),
+    ):
+        local_options = {"research": True} if research else {}
+        if on_reset is not None:
+            local_options["on_reset"] = on_reset
+        if on_thinking is not None:
+            local_options["on_thinking"] = on_thinking
+        if on_thinking_token is not None and self.supports_thinking_stream:
+            local_options["on_thinking_token"] = on_thinking_token
+        if question_images:
+            local_options["question_images"] = question_images
+
+        def _run_local():
+            self.last_generation_provider = "ollama"
+            yield from self.local.generate(messages, **local_options)
+
+        now = self._clock()
+        if self.settings.chat_fallback == "ollama" and now < self._circuit_open_until:
+            remaining_s = max(1, math.ceil(self._circuit_open_until - now))
+            LOG.warning("deploy_circuit_open_fallback provider=ollama remaining_s=%d", remaining_s)
+            yield from _run_local()
+            return
+
+        self.last_generation_provider = "deploy"
+        buffered = []
+        saw_content = False
+        try:
+            for chunk in deploy_chat.generate(
+                self.settings.deploy_api_key,
+                messages,
+                research=research,
+                model=self.settings.deploy_chat_model,
+                chat_url=self.settings.deploy_chat_url or None,
+            ):
+                if chunk:
+                    saw_content = True
+                if on_reset is not None:
+                    yield chunk
+                else:
+                    buffered.append(chunk)
+            if not saw_content:
+                raise ProviderError("Deploy.com trả về nội dung rỗng.")
+        except OutputLimit:
+            if saw_content:
+                self._consecutive_failures = 0
+                self._circuit_open_until = 0.0
+                if on_reset is None:
+                    yield from buffered
+                raise
+            exc = ProviderError("Deploy.com đạt giới hạn token trước khi trả nội dung.")
+            self._record_deploy_failure(exc)
+            if self.settings.chat_fallback != "ollama":
+                raise exc from None
+            if on_reset is not None:
+                on_reset()
+            yield from _run_local()
+            return
+        except (ProviderError, httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            self._record_deploy_failure(exc)
+            if self.settings.chat_fallback != "ollama":
+                raise
+            if on_reset is not None:
+                on_reset()
+            yield from _run_local()
+            return
+
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+        if on_reset is None:
+            yield from buffered
+
+    def close(self):
+        self.local.close()

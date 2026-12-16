@@ -366,11 +366,78 @@ describe("API authorization and asynchronous boundaries", () => {
     }));
     const fallback = await GET(request("status"));
     expect(await fallback.json()).toMatchObject({ provider: "ollama_with_openrouter_fallback", ocrAvailable: false });
+    mocks.rpc.mockImplementation(async (name: string) => ({
+      data: name === "app_ai_provider" ? "deploy_with_ollama_fallback" : name === "app_worker_online", error: null,
+    }));
+    const deployFallback = await GET(request("status"));
+    expect(await deployFallback.json()).toMatchObject({ provider: "deploy_with_ollama_fallback", online: true });
     mocks.rpc.mockResolvedValueOnce({ data: false, error: null });
     mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "SQL details" } });
     const missing = await GET(request("status"));
     expect(missing.status).toBe(503);
     expect(JSON.stringify(await missing.json())).not.toContain("SQL details");
+  });
+
+  it("returns user AI quota with RateLimit headers and denies unauthenticated callers", async () => {
+    const sampleQuota = {
+      exempt: false,
+      limited: false,
+      blocked_by: null,
+      retry_after_seconds: 0,
+      timezone: "Asia/Ho_Chi_Minh",
+      burst: { used: 0, limit: 1, remaining: 1, window_seconds: 5, reset_at: null },
+      window_5h: { used: 3, limit: 50, remaining: 47, window_seconds: 18000, reset_at: "2026-12-16T15:00:00Z" },
+      daily: { used: 5, limit: 100, remaining: 95, reset_at: "2026-12-16T17:00:00Z" },
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: sampleQuota, error: null });
+
+    const res = await GET(request("quota?user_id=forged"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(sampleQuota);
+    expect(mocks.rpc).toHaveBeenCalledWith("app_get_ai_quota");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("ratelimit-policy")).toContain('"burst";q=1;w=5');
+    expect(res.headers.get("ratelimit")).toContain('"5h";r=47');
+    expect(res.headers.get("retry-after")).toBeNull();
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "SQL internal" } });
+    const missing = await GET(request("quota"));
+    expect(missing.status).toBe(503);
+    expect(JSON.stringify(await missing.json())).not.toContain("SQL internal");
+
+    mocks.getUser.mockResolvedValueOnce({ data: { user: null } });
+    expect((await GET(request("quota"))).status).toBe(401);
+  });
+
+  it("returns specific 429 rate-limit codes, Retry-After, and quota payload when chat is throttled", async () => {
+    const throttledQuota = {
+      exempt: false,
+      limited: true,
+      blocked_by: "window_5h",
+      retry_after_seconds: 120,
+      timezone: "Asia/Ho_Chi_Minh",
+      burst: { used: 0, limit: 1, remaining: 1, window_seconds: 5, reset_at: null },
+      window_5h: { used: 50, limit: 50, remaining: 0, window_seconds: 18000, reset_at: "2026-12-16T15:00:00Z" },
+      daily: { used: 50, limit: 100, remaining: 50, reset_at: "2026-12-16T17:00:00Z" },
+    };
+    mocks.rpc
+      .mockResolvedValueOnce({ data: null, error: { message: "RATE_LIMIT_5H" } })
+      .mockResolvedValueOnce({ data: throttledQuota, error: null });
+
+    const res = await POST(
+      request(`conversations/${id}/messages`, {
+        key: id,
+        question: "Giải thích định lý Lagrange",
+        documentIds: [id],
+      }),
+    );
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body.code).toBe("RATE_LIMIT_5H");
+    expect(body.retryAfter).toBe(120);
+    expect(body.quota).toEqual(throttledQuota);
+    expect(res.headers.get("retry-after")).toBe("120");
+    expect(res.headers.get("ratelimit-policy")).toContain('"5h";q=50;w=18000');
   });
   it("saves a username for the authenticated owner without trusting a client user ID", async () => {
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;

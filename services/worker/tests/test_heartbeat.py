@@ -170,3 +170,39 @@ def test_heartbeat_survives_execute_and_close_errors_and_retries(monkeypatch):
     assert len(created) == 2
     assert created[0].closed is True
     assert created[1].upserts == 1
+
+
+def test_heartbeat_reports_deploy_provider_and_ollama_fallback(monkeypatch):
+    seen_params = []
+
+    class FakeConn:
+        closed = False
+
+        def execute(self, sql, params=()):
+            if "insert into public.worker_heartbeats" in sql:
+                seen_params.append(params)
+            return SimpleNamespace(fetchone=lambda: None)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(worker_main, "connect", lambda _settings, **_kwargs: FakeConn())
+
+    class TickStop:
+        def __init__(self):
+            self.remaining = 1
+
+        def is_set(self):
+            return self.remaining <= 0
+
+        def wait(self, _seconds):
+            self.remaining -= 1
+            return self.remaining <= 0
+
+    hb = worker_main.Heartbeat(
+        SimpleNamespace(database_url="db", ai_provider="deploy", chat_fallback="ollama")
+    )
+    hb.stopped = TickStop()
+    hb.run()
+
+    assert seen_params == [("learnstep-worker", "deploy", True)]

@@ -3,9 +3,10 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
-import type { Conversation, StudyDocument, StudyStreak } from "@/core/types";
+import type { AiQuota, Conversation, StudyDocument, StudyStreak } from "@/core/types";
 import { normalizeSearch } from "@/core/document-catalog";
 import { subjects, statuses } from "@/core/validation";
+import { AiQuotaBar } from "./ai-quota-bar";
 import { StudyStreakCard } from "./study-streak";
 import { SelectField } from "./select-field";
 import styles from "./study-overview.module.css";
@@ -19,7 +20,7 @@ const subjectOptions = [
   ...Object.entries(subjects).map(([value, label]) => ({ value, label })),
 ];
 
-export function StudyOverview({ username, documents, conversations, streak, streakError, loading, unavailable,
+export function StudyOverview({ username, documents, conversations, streak, streakError, quota = null, quotaError = "", loading, unavailable,
   onNewConversation, onLibrary, onPersonalLibrary, onHistory, onPlans, onConversation, dueCards = null, onReview }: {
   /** Study cards due today across self-study plans; null while unknown. */
   dueCards?: number | null;
@@ -29,6 +30,8 @@ export function StudyOverview({ username, documents, conversations, streak, stre
   conversations: Conversation[];
   streak: StudyStreak | null;
   streakError: string;
+  quota?: AiQuota | null;
+  quotaError?: string;
   loading: boolean;
   unavailable: boolean;
   onNewConversation: () => void;
@@ -147,6 +150,7 @@ export function StudyOverview({ username, documents, conversations, streak, stre
                 src="/illustrations/study-calendar.webp" alt="" width={160} height={115} unoptimized />
             } />
           </div>
+          <AiQuotaBar variant="card" quota={quota} loading={loading} error={quotaError} />
           <section className={`${styles.panel} ${styles.plan}`} aria-labelledby="overview-plan">
             <h2 id="overview-plan">Kế hoạch học tập</h2>
             <p>Đặt mục tiêu và theo dõi tiến độ theo từng chủ đề.</p>

@@ -140,7 +140,7 @@ class Heartbeat(threading.Thread):
                     values(%s,now(),%s,%s) on conflict(id) do update set
                     last_seen=excluded.last_seen,ai_provider=excluded.ai_provider,
                     chat_fallback_enabled=excluded.chat_fallback_enabled""",
-                    (self.worker_id, self.settings.ai_provider, self.settings.chat_fallback == "openrouter"),
+                    (self.worker_id, self.settings.ai_provider, self.settings.chat_fallback in ("openrouter", "ollama")),
                 )
                 if job:
                     with conn.transaction():
@@ -567,8 +567,8 @@ class Pipeline:
             raise InvalidDocument("Dung lượng file không khớp với thông tin đã đăng ký.")
         question_image = is_question_image(doc)
         if question_image:
-            local = getattr(self.models, "primary", self.models)
-            if self.settings.ai_provider == "ollama":
+            local = getattr(self.models, "local", getattr(self.models, "primary", self.models))
+            if self.settings.ai_provider in ("ollama", "deploy"):
                 if not getattr(self.settings, "question_vision_ocr_available", False):
                     local.unload(self.settings.chat_model)
                 local.unload(self.settings.embed_model)
@@ -1630,7 +1630,7 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
         try:
             while not stopped.is_set():
                 if time.monotonic() - maintenance_at > 60:
-                    if settings.ai_provider == "ollama" and maintenance_at:
+                    if settings.ai_provider in ("ollama", "deploy") and maintenance_at:
                         models.prepare()
                     try:
                         cleanup_abandoned(conn)

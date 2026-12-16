@@ -6,6 +6,7 @@ import Link from "next/link";
 import { browserClient } from "@/core/supabase-browser";
 import { MAX_FILE_SIZE, isImageFileType, mimeForFilename, statuses, subjects, type Subject } from "@/core/validation";
 import type {
+  AiQuota,
   Conversation,
   Message,
   Source,
@@ -13,7 +14,10 @@ import type {
   StudyDocument,
   StudyStreak,
   WebSource,
+  WorkerProvider,
 } from "@/core/types";
+import { computeLiveQuota, formatRemainingTime } from "@/core/ai-quota";
+import { AiQuotaBar } from "./ai-quota-bar";
 import { Markdown } from "./markdown";
 import { resolveWebProvider, safeExternalUrl } from "@/core/web-source";
 import { pastedChatMath } from "./chat-math";
@@ -44,6 +48,16 @@ import { shouldSendQuestion } from "@/core/study-preferences";
 import styles from "./study-workspace.module.css";
 import "@fontsource-variable/google-sans-flex";
 
+class WorkspaceApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly payload?: unknown,
+  ) {
+    super(message);
+  }
+}
+
 async function api<T>(url: string, method = "GET", data?: unknown): Promise<T> {
   const options = {
     method,
@@ -58,12 +72,16 @@ async function api<T>(url: string, method = "GET", data?: unknown): Promise<T> {
   }
   const result = await response.json().catch(() => ({}));
   if (!response.ok)
-    throw new Error(result.error || "Không thể kết nối. Vui lòng thử lại.");
+    throw new WorkspaceApiError(
+      response.status,
+      result.error || "Không thể kết nối. Vui lòng thử lại.",
+      result,
+    );
   return result;
 }
 type WorkerStatus = {
   online: boolean;
-  provider: "ollama" | "openrouter" | "ollama_with_openrouter_fallback" | null;
+  provider: WorkerProvider | null;
   ocrAvailable?: boolean;
   activeChat: { id: string; conversation_id: string; temporary?: boolean } | null;
 };
@@ -147,6 +165,9 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [streak, setStreak] = useState<StudyStreak | null>(null);
   const [streakError, setStreakError] = useState("");
+  const [quota, setQuota] = useState<AiQuota | null>(null);
+  const [quotaError, setQuotaError] = useState("");
+  const [quotaNow, setQuotaNow] = useState(() => Date.now());
   const [uploading, setUploading] = useState(false);
   const [source, setSource] = useState<SourceDetail | null>(null);
   const [sourceBusy, setSourceBusy] = useState(false);
@@ -169,18 +190,30 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const conversationEpoch = useRef(0);
   const sending = useRef(false);
 
+  const refreshQuota = useCallback(async () => {
+    try {
+      const next = await api<AiQuota>("quota");
+      setQuota(next);
+      setQuotaNow(Date.now());
+      setQuotaError("");
+    } catch (reason) {
+      setQuotaError(reason instanceof Error ? reason.message : "Không thể tải hạn mức AI.");
+    }
+  }, []);
+
   const refresh = useCallback(async (active?: { documents: boolean; chat: boolean }) => {
     if (active && refreshInFlight.current !== null) return;
     const requestId = ++refreshRequest.current;
     refreshInFlight.current = requestId;
     try {
-      const [docs, convs, health, history, streakResult, knowledgeResult] = await Promise.allSettled([
+      const [docs, convs, health, history, streakResult, knowledgeResult, quotaResult] = await Promise.allSettled([
         !active || active.documents ? api<StudyDocument[]>("documents") : null,
         !active ? api<Conversation[]>("conversations") : null,
         api<WorkerStatus>("status"),
         conversationId && (!active || active.chat) ? api<Message[]>(`conversations/${conversationId}/messages`) : null,
         !active ? api<StudyStreak>("streak") : null,
         !active ? api<StudyDocument[]>("knowledge") : null,
+        !active ? api<AiQuota>("quota") : null,
       ]);
       if (currentConversation.current !== conversationId || requestId !== refreshRequest.current) return;
       const errorMessage = (reason: unknown) => reason instanceof Error ? reason.message : "Không thể cập nhật dữ liệu.";
@@ -213,6 +246,13 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         setKnowledgeError("");
       } else if (knowledgeResult.status === "rejected") {
         setKnowledgeError(errorMessage(knowledgeResult.reason));
+      }
+      if (quotaResult.status === "fulfilled" && quotaResult.value) {
+        setQuota(quotaResult.value);
+        setQuotaNow(Date.now());
+        setQuotaError("");
+      } else if (quotaResult.status === "rejected") {
+        setQuotaError(errorMessage(quotaResult.reason));
       }
       const failure = [health, history, convs].find(result => result.status === "rejected");
       if (failure?.status === "rejected" && !active) setNotice(errorMessage(failure.reason));
@@ -251,10 +291,33 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     return () => window.removeEventListener("pagehide", discardOnClose);
   }, [temporary, conversationId]);
 
+  const liveQuota = computeLiveQuota(quota, quotaNow);
+  const quotaBlocked = Boolean(liveQuota && !liveQuota.exempt && liveQuota.limited);
   const pendingDocuments = uploading || documents.some(doc => ["queued", "processing", "deleting"].includes(doc.status));
   const activeChatHere = worker.activeChat?.conversation_id === conversationId ? worker.activeChat : null;
   const pendingChat = busy || Boolean(worker.activeChat) ||
     messages.some(message => ["queued", "generating"].includes(message.status));
+
+  useEffect(() => {
+    const onQuotaChanged = () => { void refreshQuota(); };
+    window.addEventListener("learnstep:quota-changed", onQuotaChanged);
+    return () => window.removeEventListener("learnstep:quota-changed", onQuotaChanged);
+  }, [refreshQuota]);
+
+  useEffect(() => {
+    if (!quota || quota.exempt || !quota.burst.reset_at) return;
+    const resetAtMs = Date.parse(quota.burst.reset_at);
+    if (Number.isNaN(resetAtMs) || resetAtMs <= Date.now()) return;
+    const tick = window.setInterval(() => {
+      const now = Date.now();
+      setQuotaNow(now);
+      if (now >= resetAtMs) {
+        window.clearInterval(tick);
+        void refreshQuota();
+      }
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [quota, refreshQuota]);
 
   useEffect(() => {
     void refresh();
@@ -466,6 +529,17 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   async function send(event: React.FormEvent) {
     event.preventDefault();
     if (!worker.online || (!question.trim() && !questionImage) || sending.current || worker.activeChat) return;
+    if (quotaBlocked && liveQuota) {
+      const waitText = formatRemainingTime(liveQuota.retry_after_seconds);
+      setNotice(
+        liveQuota.blocked_by === "daily"
+          ? `Bạn đã dùng hết 100 lượt AI trong hôm nay. Làm mới lúc 00:00 giờ Việt Nam (sau ${waitText}).`
+          : liveQuota.blocked_by === "window_5h"
+            ? `Bạn đã dùng hết 50 lượt AI trong 5 giờ gần nhất. Vui lòng đợi ${waitText}.`
+            : `Bạn đang gửi quá nhanh (tối đa 1 yêu cầu mỗi 5 giây). Vui lòng đợi ${waitText}.`,
+      );
+      return;
+    }
 
     const epoch = conversationEpoch.current;
     const submittedDraft = question;
@@ -508,6 +582,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       const job = await api<{ id: string; status: string }>(`conversations/${id}/messages`, "POST", {
         question: text, documentIds, key, subject: chatSubject || undefined,
       });
+      void refreshQuota();
       if (isCurrent()) {
         ++refreshRequest.current;
         followConversation.current = true;
@@ -522,6 +597,15 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       }
       void latestRefresh.current();
     } catch (error) {
+      if (error instanceof WorkspaceApiError && error.status === 429) {
+        if (error.payload && typeof error.payload === "object" && "quota" in error.payload && error.payload.quota) {
+          setQuota(error.payload.quota as AiQuota);
+          setQuotaNow(Date.now());
+          setQuotaError("");
+        } else {
+          void refreshQuota();
+        }
+      }
       if (isCurrent()) setNotice((error as Error).message);
     } finally {
       sending.current = false;
@@ -746,6 +830,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       <div className={styles.mainColumn} data-view={view}>
         <StudyToolbar username={username} avatar={avatar} permissions={permissions}
           online={worker.online} loading={loading} provider={worker.provider}
+          quota={liveQuota} quotaError={quotaError}
           streak={streak} streakError={streakError} onSignOut={signOut}
           onOpenConversation={openConversation} onOpenGroup={openGroup} onOpenSettings={() => setView("settings")} onOpenGuide={openGuide}
           showStreak={view !== "overview"}
@@ -758,7 +843,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           </div>
         )}
         {view === "overview" && <StudyOverview username={username} documents={documents} conversations={conversations}
-          streak={streak} streakError={streakError} loading={loading} unavailable={Boolean(dataError)}
+          streak={streak} streakError={streakError} quota={liveQuota} quotaError={quotaError} loading={loading} unavailable={Boolean(dataError)}
           onNewConversation={() => openConversation(null)} onLibrary={() => showLibrary("knowledge")}
           onPersonalLibrary={() => showLibrary("documents")} onHistory={() => showLibrary("history")}
           onPlans={showPlans} onConversation={openConversation} dueCards={dueCards} onReview={reviewDueCards} />}
@@ -874,8 +959,9 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   <div className={styles.messageLabel}>
                     <strong>{message.role === "user" ? "Bạn" : "LearnStep"}</strong>
                     <span>{message.status !== "completed" ? statuses[message.status]
-                      : message.role === "assistant" && message.generation_provider === "deploy" ? "Trả lời qua Deploy.com"
-                        : message.role === "assistant" && message.generation_provider === "openrouter" ? "Trả lời qua OpenRouter" : ""}</span>
+                      : message.role === "assistant" && message.generation_provider === "deploy" ? "Trả lời qua Deploy"
+                        : message.role === "assistant" && message.generation_provider === "openrouter" ? "Trả lời qua OpenRouter"
+                          : message.role === "assistant" && message.generation_provider === "ollama" && worker.provider === "deploy_with_ollama_fallback" ? "Model cục bộ (Fallback)" : ""}</span>
                   </div>
                   {message.role === "assistant" && (message.thinking_started_at || message.thinking_content || message.status === "generating" ||
                     (message.status === "completed" && (index === messages.length - 1 || readApproach(message.content)))) &&
@@ -1015,7 +1101,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               <label className="sr-only" htmlFor="question">Câu hỏi của bạn</label>
               <ChatMascot docked={docked} sending={busy} />
               <ChatPromptBox inactive={activeChatHere ? stopping
-                : !worker.online || busy || Boolean(worker.activeChat) || (!question.trim() && !questionImage)}
+                : !worker.online || busy || Boolean(worker.activeChat) || quotaBlocked || (!question.trim() && !questionImage)}
                 label={activeChatHere ? (stopping ? "Đang dừng…" : "Dừng")
                   : readingImage ? "Đang đọc ảnh…" : busy ? "Đang gửi…" : "Gửi"}
                 onStop={activeChatHere ? () => void stopChat(activeChatHere.id) : undefined}
@@ -1073,11 +1159,14 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                 <span>{loading ? "Đang kết nối…" : !worker.online
                   ? "AI tạm dừng · Bạn có thể xem lại hội thoại."
                   : worker.activeChat ? "Đang có câu hỏi chờ xử lý."
-                    : selected.length ? "Ưu tiên tài liệu đã chọn và tự động mở rộng khi cần."
-                      : chatSubject ? `Tự động kết hợp học liệu môn ${subjects[chatSubject]} với nguồn mở và hình minh họa.`
-                        : "Tự động kết hợp học liệu chung với nguồn mở và hình minh họa."}</span>
+                    : quotaBlocked && liveQuota
+                      ? `Đang tạm giới hạn · thử lại sau ${formatRemainingTime(liveQuota.retry_after_seconds)}.`
+                      : selected.length ? "Ưu tiên tài liệu đã chọn và tự động mở rộng khi cần."
+                        : chatSubject ? `Tự động kết hợp học liệu môn ${subjects[chatSubject]} với nguồn mở và hình minh họa.`
+                          : "Tự động kết hợp học liệu chung với nguồn mở và hình minh họa."}</span>
                 <span>{question.length}/2000</span>
               </div>
+              <AiQuotaBar variant="inline" quota={liveQuota} loading={loading} error={quotaError} nowMs={quotaNow} />
             </form>
             {!docked && <div className={styles.examples} aria-label="Gợi ý câu hỏi">
               {[

@@ -68,3 +68,26 @@ export type SourceDetail = Source & {
   content?: string;
   url?: string | null;
 };
+export type WorkerProvider =
+  | "ollama"
+  | "openrouter"
+  | "ollama_with_openrouter_fallback"
+  | "deploy"
+  | "deploy_with_ollama_fallback";
+export type AiQuotaWindow = {
+  used: number;
+  limit: number;
+  remaining: number;
+  window_seconds?: number;
+  reset_at: string | null;
+};
+export type AiQuota = {
+  exempt: boolean;
+  limited: boolean;
+  blocked_by: "burst" | "window_5h" | "daily" | null;
+  retry_after_seconds: number;
+  timezone: "Asia/Ho_Chi_Minh";
+  burst: AiQuotaWindow;
+  window_5h: AiQuotaWindow;
+  daily: AiQuotaWindow;
+};

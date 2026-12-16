@@ -302,6 +302,9 @@ def create_models(settings):
     if settings.ai_provider == "openrouter":
         from .openrouter import OpenRouterModels
         return OpenRouterModels(settings)
+    if settings.ai_provider == "deploy":
+        from .fallback import DeployFallbackModels
+        return DeployFallbackModels(settings)
     if settings.chat_fallback == "openrouter":
         from .fallback import ChatFallbackModels
         return ChatFallbackModels(settings)

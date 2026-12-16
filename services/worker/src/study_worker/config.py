@@ -69,6 +69,10 @@ class Settings:
     r2_access_key_id: str = field(default="", repr=False)
     r2_secret_access_key: str = field(default="", repr=False)
     r2_endpoint: str = ""
+    deploy_chat_model: str = DEEPSEEK_FLASH
+    deploy_chat_url: str = ""
+    deploy_cb_failure_threshold: int = 3
+    deploy_cb_cooldown_seconds: float = 45.0
 
     @property
     def r2_configured(self):
@@ -81,7 +85,7 @@ class Settings:
 
     @property
     def question_vision_ocr_available(self):
-        return self.ai_provider == "ollama" and is_qwen35_model(self.chat_model)
+        return self.ai_provider in ("ollama", "deploy") and is_qwen35_model(self.chat_model)
 
     @property
     def question_ocr_available(self):
@@ -96,18 +100,25 @@ class Settings:
     def embedding_profile(self):
         if self.cloud_embedding_url:
             return "ollama:bge-m3"
+        if self.ai_provider == "deploy":
+            return f"ollama:{self.embed_model}"
         suffix = ":retrieval-v1" if self.ai_provider == "openrouter" else ""
         return f"{self.ai_provider}:{self.embed_model}{suffix}"
 
     @classmethod
     def load(cls):
         load_dotenv()
-        provider = os.getenv("AI_PROVIDER", "ollama")
-        if provider not in ("ollama", "openrouter"):
-            raise ValueError("AI_PROVIDER must be ollama or openrouter.")
+        provider = os.getenv("AI_PROVIDER", "ollama").strip()
+        if provider not in ("ollama", "openrouter", "deploy"):
+            raise ValueError("AI_PROVIDER must be ollama, openrouter, or deploy.")
         remote = provider == "openrouter"
+        deploy_mode = provider == "deploy"
         chat_model = os.getenv("CHAT_MODEL", DEEPSEEK_FLASH if remote else "qwen3.5:4b-q4_K_M").strip()
         deploy_api_key = os.getenv("DEPLOY_API_KEY", "").strip()
+        deploy_chat_model = os.getenv("DEPLOY_CHAT_MODEL", DEEPSEEK_FLASH).strip() or DEEPSEEK_FLASH
+        deploy_chat_url = os.getenv("DEPLOY_CHAT_URL", "").strip().rstrip("/")
+        deploy_cb_failure_threshold = int(os.getenv("DEPLOY_CB_FAILURE_THRESHOLD", "3"))
+        deploy_cb_cooldown_seconds = float(os.getenv("DEPLOY_CB_COOLDOWN_SECONDS", "45"))
         if remote and chat_model == "deepseek/deepseek-v4.1-flash-1017":
             if not deploy_api_key:
                 raise ValueError("CHAT_MODEL is the legacy DeepSeek ID. Set DEPLOY_API_KEY to use Deploy.com.")
@@ -126,6 +137,8 @@ class Settings:
             os.getenv("R2_ENDPOINT", "").strip()
             or (f"https://{r2_account_id}.r2.cloudflarestorage.com" if r2_account_id else "")
         ).rstrip("/")
+        default_fallback = "ollama" if deploy_mode else "none"
+        chat_fallback = (os.getenv("CHAT_FALLBACK_PROVIDER") or "").strip() or default_fallback
         settings = cls(
             *[os.environ[name] for name in names],
             qdrant_key=qdrant_key,
@@ -140,7 +153,7 @@ class Settings:
             openrouter_key=os.getenv("OPENROUTER_API_KEY", ""),
             rerank_model=os.getenv("RERANK_MODEL", "").strip(),
             api_request_interval=float(os.getenv("OPENROUTER_REQUEST_INTERVAL", "3.2")),
-            chat_fallback=os.getenv("CHAT_FALLBACK_PROVIDER", "none"),
+            chat_fallback=chat_fallback,
             fallback_chat_model=os.getenv("OPENROUTER_CHAT_MODEL", "nvidia/nemotron-3.5-lightning:free"),
             cloud_embedding_url=os.getenv("BGE_EMBEDDINGS_URL", ""),
             cloud_embedding_key=os.getenv("BGE_EMBEDDINGS_KEY", ""),
@@ -155,11 +168,30 @@ class Settings:
             r2_access_key_id=r2_access_key_id,
             r2_secret_access_key=r2_secret_access_key,
             r2_endpoint=r2_endpoint,
+            deploy_chat_model=deploy_chat_model,
+            deploy_chat_url=deploy_chat_url,
+            deploy_cb_failure_threshold=deploy_cb_failure_threshold,
+            deploy_cb_cooldown_seconds=deploy_cb_cooldown_seconds,
         )
         if settings.r2_configured:
             parsed_r2 = urlparse(settings.r2_endpoint)
             if parsed_r2.scheme != "https" or not parsed_r2.hostname:
                 raise ValueError("R2_ENDPOINT must use HTTPS.")
+        if settings.deploy_chat_url:
+            parsed_deploy = urlparse(settings.deploy_chat_url)
+            if (
+                parsed_deploy.scheme != "https"
+                or not parsed_deploy.hostname
+                or parsed_deploy.username
+                or parsed_deploy.password
+                or parsed_deploy.query
+                or parsed_deploy.fragment
+            ):
+                raise ValueError("DEPLOY_CHAT_URL must use HTTPS.")
+        if settings.deploy_cb_failure_threshold < 1:
+            raise ValueError("DEPLOY_CB_FAILURE_THRESHOLD must be at least 1.")
+        if settings.deploy_cb_cooldown_seconds < 5:
+            raise ValueError("DEPLOY_CB_COOLDOWN_SECONDS must be at least 5 seconds.")
         if settings.searxng_url:
             search_url = urlparse(settings.searxng_url)
             local_search = search_url.hostname in ("localhost", "127.0.0.1", "::1")
@@ -177,10 +209,19 @@ class Settings:
             raise ValueError("Ollama must stay on localhost.")
         if not 0 <= settings.min_score <= 1:
             raise ValueError("RETRIEVAL_MIN_SCORE must be between 0 and 1.")
-        if settings.chat_fallback not in ("none", "openrouter"):
-            raise ValueError("CHAT_FALLBACK_PROVIDER must be none or openrouter.")
+        if settings.chat_fallback not in ("none", "openrouter", "ollama"):
+            raise ValueError("CHAT_FALLBACK_PROVIDER must be none, openrouter, or ollama.")
         if remote and settings.chat_fallback != "none":
-            raise ValueError("Chat fallback requires AI_PROVIDER=ollama.")
+            raise ValueError("Chat fallback requires AI_PROVIDER=ollama or deploy.")
+        if provider == "ollama" and settings.chat_fallback == "ollama":
+            raise ValueError("CHAT_FALLBACK_PROVIDER=ollama requires AI_PROVIDER=deploy.")
+        if deploy_mode:
+            if settings.chat_fallback == "openrouter":
+                raise ValueError("AI_PROVIDER=deploy only supports CHAT_FALLBACK_PROVIDER=ollama or none.")
+            if not settings.deploy_api_key:
+                raise ValueError("DEPLOY_API_KEY is required when AI_PROVIDER=deploy.")
+            if not settings.deploy_chat_model:
+                raise ValueError("DEPLOY_CHAT_MODEL must not be empty.")
         if settings.chat_fallback == "openrouter" and not settings.fallback_chat_model:
             raise ValueError("OPENROUTER_CHAT_MODEL must be an explicit NVIDIA free model ID.")
         if remote or settings.chat_fallback == "openrouter":

@@ -555,7 +555,7 @@
   .statusLabel { display: none; }
   .statusShort { display: inline; }
   .statusButton { min-width: 28px; padding: 4px; }
-  .toolbarActions { gap: 5px; }
+  .toolbarActions { gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
   .avatar { width: 30px; height: 30px; }
   .sessionTitle h2 { font-size: 15px; }
   .examples span { display: none; }
