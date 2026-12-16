@@ -1351,6 +1351,8 @@ class Pipeline:
                 flusher.start()
 
             options = {"research": True} if mode == "research" else {}
+            if structured_study and getattr(self.models, "supports_structured_study", False):
+                options["structured"] = True
             if (reason or live_thinking) and getattr(self.models, "supports_thinking_progress", False):
                 def on_thinking(elapsed):
                     flusher.push_thinking(elapsed, format_thinking_payload(thinking_text), force=True)

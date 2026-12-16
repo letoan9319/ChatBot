@@ -11,6 +11,7 @@ type Notification = {
   body: string;
   conversation_id: string | null;
   group_id: string | null;
+  direct_thread_id?: string | null;
   created_at: string;
   read_at: string | null;
 };
@@ -29,9 +30,10 @@ function notificationTime(value: string) {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export function NotificationCenter({ onOpenConversation, onOpenGroup }: {
+export function NotificationCenter({ onOpenConversation, onOpenGroup, onOpenDirectThread }: {
   onOpenConversation: (id: string) => void;
   onOpenGroup: (id: string) => void;
+  onOpenDirectThread?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<NotificationSnapshot | null>(null);
@@ -138,11 +140,12 @@ export function NotificationCenter({ onOpenConversation, onOpenGroup }: {
         };
       });
       setError("");
-      if (item?.conversation_id || item?.group_id) {
+      if (item?.conversation_id || item?.group_id || item?.direct_thread_id) {
         setOpen(false);
         trigger.current?.focus({ preventScroll: true });
         if (item.conversation_id) onOpenConversation(item.conversation_id);
         else if (item.group_id) onOpenGroup(item.group_id);
+        else if (item.direct_thread_id) onOpenDirectThread?.(item.direct_thread_id);
       }
       void refresh(true);
     } catch (failure) {
@@ -180,10 +183,10 @@ export function NotificationCenter({ onOpenConversation, onOpenGroup }: {
         {snapshot && snapshot.items.length > 0 && <ul className={styles.list}>
           {snapshot.items.map((item) => <li key={item.id} data-unread={!item.read_at}>
             <button type="button" className={styles.item} disabled={busy !== null} onClick={() => void markRead(item)}
-              aria-label={`${item.title}${item.read_at ? "" : ", chưa đọc"}${item.conversation_id || item.group_id ? ", mở nội dung" : ", đánh dấu đã đọc"}`}>
+              aria-label={`${item.title}${item.read_at ? "" : ", chưa đọc"}${item.conversation_id || item.group_id || item.direct_thread_id ? ", mở nội dung" : ", đánh dấu đã đọc"}`}>
               <span className={styles.marker} aria-hidden="true" />
               <span className={styles.itemBody}><strong>{item.title}</strong>{item.body && <span>{item.body}</span>}
-                <small><time dateTime={item.created_at}>{notificationTime(item.created_at)}</time>{busy === item.id && " · Đang mở..."}{item.group_id && " · Nhóm học"}</small>
+                <small><time dateTime={item.created_at}>{notificationTime(item.created_at)}</time>{busy === item.id && " · Đang mở..."}{item.group_id && " · Nhóm học"}{item.direct_thread_id && " · Nhắn riêng"}</small>
               </span>
             </button>
           </li>)}

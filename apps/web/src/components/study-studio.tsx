@@ -8,6 +8,7 @@ import {
   parseQuiz,
   practiceScore,
   quizPrompt,
+  type GeneratedCard,
   type PracticeItem,
 } from "@/core/self-study-ai";
 import type { StudioItem, StudioItemKind } from "@/core/types";
@@ -16,6 +17,23 @@ import { FlashcardBoard, type FlashcardItem } from "./flashcard-board";
 import { Markdown } from "./markdown";
 import { GenerationCancelled, generateWithTutor, stopGeneration } from "./tutor-generation";
 import styles from "./study-studio.module.css";
+
+export const MAX_STUDIO_CARDS = 50;
+export const FLASHCARD_PRESETS = [10, 20, 30, 50] as const;
+const FLASHCARD_BATCH_SIZE = 15;
+const BURST_PACING_MS = 5500;
+
+function normalizeFrontKey(front: string): string {
+  return front.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+async function waitForNextBatch(ms: number, isCancelled: () => boolean): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (isCancelled()) throw new GenerationCancelled("Đã dừng.");
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, Math.max(0, deadline - Date.now()))));
+  }
+}
 
 const VIENEU_VOICES = [
   { value: "", label: "Mặc định (VieNeu)" },
@@ -200,7 +218,7 @@ export function StudyStudio({
   const [subject, setSubject] = useState<Subject>(chatSubject || "calculus");
   const [quality, setQuality] = useState<"l" | "m" | "h">("m");
   const [voice, setVoice] = useState("");
-  const [cardCount, setCardCount] = useState(10);
+  const [cardCountInput, setCardCountInput] = useState("10");
   const [quizCount, setQuizCount] = useState(5);
   const [drawerError, setDrawerError] = useState("");
   const [submittingVideo, setSubmittingVideo] = useState(false);
@@ -209,6 +227,8 @@ export function StudyStudio({
     startedAt: number;
     jobId: string | null;
     drafted: number;
+    completedCount: number;
+    targetCount: number;
     retrying: boolean;
   } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -368,41 +388,103 @@ export function StudyStudio({
     }
   }
 
+  function resolveCardTarget(): number {
+    const parsed = Number(cardCountInput);
+    if (!Number.isFinite(parsed) || parsed < 1) return 10;
+    return Math.min(MAX_STUDIO_CARDS, Math.max(1, Math.round(parsed)));
+  }
+
   async function handleGenerateTutor(kind: "flashcards" | "quiz") {
     const cleanTopic = topic.trim();
     if (!cleanTopic || runningTutor || !workerOnline || quotaBlocked) return;
-    const count = kind === "flashcards" ? cardCount : quizCount;
+    const target = kind === "flashcards" ? resolveCardTarget() : quizCount;
+    if (kind === "flashcards") setCardCountInput(String(target));
     const startedAt = Date.now();
     tutorCancelled.current = false;
     setDrawerError("");
     setNowMs(startedAt);
-    setRunningTutor({ kind, startedAt, jobId: null, drafted: 0, retrying: false });
+    setRunningTutor({
+      kind,
+      startedAt,
+      jobId: null,
+      drafted: 0,
+      completedCount: 0,
+      targetCount: target,
+      retrying: false,
+    });
     try {
       const withDocuments = selectedDocuments.length > 0;
-      const question = kind === "flashcards"
-        ? cardPrompt(cleanTopic, subject, count, withDocuments)
-        : quizPrompt(cleanTopic, subject, count, withDocuments);
-      const answer = await generateWithTutor({
-        question,
-        documentIds: selectedDocuments,
-        subject: withDocuments ? undefined : subject,
-        onJob: (jobId) => setRunningTutor((current) => current && { ...current, jobId }),
-        onPartial: (content) => setRunningTutor((current) => current && {
-          ...current,
-          drafted: kind === "flashcards" ? parseCards(content, count).length : parseQuiz(content, count).length,
-        }),
-        onStatus: (status) => setRunningTutor((current) => current && {
-          ...current,
-          retrying: status === "interrupted",
-        }),
-        isCancelled: () => tutorCancelled.current,
-      });
-
       if (kind === "flashcards") {
-        const parsed = parseCards(answer.content, count);
-        if (!parsed.length) {
-          throw new Error("AI chưa trả về thẻ ghi nhớ đúng định dạng. Hãy thử diễn đạt cụ thể hơn.");
+        const collected: GeneratedCard[] = [];
+        const seenFronts = new Set<string>();
+        const maxRounds = Math.min(6, Math.ceil(target / 10) + 2);
+        let emptyContinuationStreak = 0;
+
+        for (let round = 0; round < maxRounds && collected.length < target; round += 1) {
+          if (round > 0) {
+            setRunningTutor((current) => current && {
+              ...current,
+              jobId: null,
+              drafted: 0,
+              completedCount: collected.length,
+              retrying: false,
+            });
+            await waitForNextBatch(BURST_PACING_MS, () => tutorCancelled.current);
+          }
+
+          const needed = target - collected.length;
+          const batchGoal = Math.min(FLASHCARD_BATCH_SIZE, needed);
+          const question = cardPrompt(
+            cleanTopic,
+            subject,
+            batchGoal,
+            withDocuments,
+            collected.map((item) => item.front),
+          );
+          const answer = await generateWithTutor({
+            question,
+            documentIds: selectedDocuments,
+            subject: withDocuments ? undefined : subject,
+            onJob: (jobId) => setRunningTutor((current) => current && { ...current, jobId }),
+            onPartial: (content) => setRunningTutor((current) => {
+              if (!current) return current;
+              const partials = parseCards(content, needed);
+              let fresh = 0;
+              for (const entry of partials) {
+                if (!seenFronts.has(normalizeFrontKey(entry.front))) fresh += 1;
+              }
+              return { ...current, drafted: Math.min(needed, fresh) };
+            }),
+            onStatus: (status) => setRunningTutor((current) => current && {
+              ...current,
+              retrying: status === "interrupted",
+            }),
+            isCancelled: () => tutorCancelled.current,
+          });
+
+          const batchCards = parseCards(answer.content, needed);
+          let addedThisRound = 0;
+          for (const card of batchCards) {
+            const key = normalizeFrontKey(card.front);
+            if (!key || seenFronts.has(key)) continue;
+            seenFronts.add(key);
+            collected.push(card);
+            addedThisRound += 1;
+            if (collected.length >= target) break;
+          }
+
+          if (addedThisRound === 0) {
+            emptyContinuationStreak += 1;
+            if (collected.length === 0 || emptyContinuationStreak >= 2) break;
+          } else {
+            emptyContinuationStreak = 0;
+          }
         }
+
+        if (!collected.length) {
+          throw new Error("AI chưa trả về thẻ ghi nhớ hợp lệ. Hãy thử diễn đạt cụ thể hơn.");
+        }
+
         const saved = await callStudio<StudioItem>("studio/items", "POST", {
           conversationId: !temporary && conversationId ? conversationId : null,
           kind: "flashcards",
@@ -410,7 +492,7 @@ export function StudyStudio({
           topic: cleanTopic,
           subject,
           payload: {
-            cards: parsed.map((card) => ({
+            cards: collected.slice(0, target).map((card) => ({
               id: crypto.randomUUID(),
               front: card.front,
               back: card.back,
@@ -424,7 +506,23 @@ export function StudyStudio({
         setActiveDrawer(null);
         openViewer(saved);
       } else {
-        const parsed = parseQuiz(answer.content, count);
+        const question = quizPrompt(cleanTopic, subject, target, withDocuments);
+        const answer = await generateWithTutor({
+          question,
+          documentIds: selectedDocuments,
+          subject: withDocuments ? undefined : subject,
+          onJob: (jobId) => setRunningTutor((current) => current && { ...current, jobId }),
+          onPartial: (content) => setRunningTutor((current) => current && {
+            ...current,
+            drafted: parseQuiz(content, target).length,
+          }),
+          onStatus: (status) => setRunningTutor((current) => current && {
+            ...current,
+            retrying: status === "interrupted",
+          }),
+          isCancelled: () => tutorCancelled.current,
+        });
+        const parsed = parseQuiz(answer.content, target);
         if (!parsed.length) {
           throw new Error("AI chưa trả về bài kiểm tra đúng định dạng. Hãy thử diễn đạt cụ thể hơn.");
         }
@@ -664,21 +762,56 @@ export function StudyStudio({
                     ))}
                   </select>
                 </label>
+              ) : activeDrawer === "flashcards" ? (
+                <div className={styles.field}>
+                  <label className={styles.field}>
+                    Số lượng thẻ (tối đa {MAX_STUDIO_CARDS})
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_STUDIO_CARDS}
+                      value={cardCountInput}
+                      disabled={Boolean(runningTutor)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (raw === "") {
+                          setCardCountInput("");
+                          return;
+                        }
+                        const num = Number(raw);
+                        if (Number.isFinite(num)) {
+                          setCardCountInput(String(Math.min(MAX_STUDIO_CARDS, Math.max(0, Math.round(num)))));
+                        }
+                      }}
+                      onBlur={() => setCardCountInput(String(resolveCardTarget()))}
+                    />
+                  </label>
+                  <div className={styles.presetRow} role="group" aria-label="Chọn nhanh số lượng thẻ">
+                    {FLASHCARD_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={styles.presetButton}
+                        aria-pressed={resolveCardTarget() === preset}
+                        disabled={Boolean(runningTutor)}
+                        onClick={() => setCardCountInput(String(preset))}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
                 <label className={styles.field}>
-                  {activeDrawer === "flashcards" ? "Số lượng thẻ" : "Số câu hỏi"}
+                  Số câu hỏi
                   <select
-                    value={activeDrawer === "flashcards" ? cardCount : quizCount}
+                    value={quizCount}
                     disabled={Boolean(runningTutor)}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      if (activeDrawer === "flashcards") setCardCount(next);
-                      else setQuizCount(next);
-                    }}
+                    onChange={(event) => setQuizCount(Number(event.target.value))}
                   >
-                    {(activeDrawer === "flashcards" ? [5, 8, 10, 15] : [5, 8, 10]).map((num) => (
+                    {[5, 8, 10].map((num) => (
                       <option key={num} value={num}>
-                        {activeDrawer === "flashcards" ? `${num} thẻ` : `${num} câu`}
+                        {num} câu
                       </option>
                     ))}
                   </select>
@@ -721,7 +854,9 @@ export function StudyStudio({
               <p className={styles.drawerStatus} role="status">
                 {runningTutor.retrying
                   ? `Kết nối tạm gián đoạn, đang thử lại (${tutorElapsed}s)…`
-                  : `Đang tạo ${runningTutor.kind === "flashcards" ? "thẻ ghi nhớ" : "bài kiểm tra"}… ${tutorElapsed}s${runningTutor.drafted > 0 ? ` (${runningTutor.drafted})` : ""}`}
+                  : runningTutor.kind === "flashcards"
+                    ? `Đang tạo thẻ ghi nhớ… ${Math.min(runningTutor.targetCount, runningTutor.completedCount + runningTutor.drafted)}/${runningTutor.targetCount} thẻ · ${tutorElapsed}s`
+                    : `Đang tạo bài kiểm tra… ${tutorElapsed}s${runningTutor.drafted > 0 ? ` (${runningTutor.drafted})` : ""}`}
               </p>
             )}
 

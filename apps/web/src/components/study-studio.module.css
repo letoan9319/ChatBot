@@ -211,6 +211,7 @@
 }
 
 .field textarea,
+.field input,
 .field select {
   width: 100%;
   min-height: 36px;
@@ -222,6 +223,39 @@
   font: inherit;
   font-size: 12px;
   font-weight: 500;
+}
+
+.presetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.presetButton {
+  flex: 1 1 0;
+  min-width: 34px;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.presetButton:hover:not(:disabled) {
+  border-color: var(--green-strong-line);
+  color: var(--text);
+}
+
+.presetButton[aria-pressed="true"] {
+  border-color: var(--primary-edge);
+  background: var(--primary-soft);
+  color: var(--primary-edge);
 }
 
 .field textarea {

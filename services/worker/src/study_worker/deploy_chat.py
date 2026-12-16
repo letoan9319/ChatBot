@@ -24,12 +24,15 @@ def generate(
     model=DEEPSEEK_FLASH,
     chat_url=None,
     reasoning_effort="medium",
+    max_output_tokens=None,
 ):
     if not api_key:
         raise ProviderError("Worker chưa được cấu hình DEPLOY_API_KEY.", permanent=True)
 
     effort = (reasoning_effort or "medium").strip().lower()
-    if effort == "none":
+    if max_output_tokens is not None:
+        max_tokens = int(max_output_tokens)
+    elif effort == "none":
         max_tokens = RESEARCH_OUTPUT_TOKENS if research else 2048
     else:
         max_tokens = DEPLOY_RESEARCH_OUTPUT_TOKENS if research else DEPLOY_CHAT_OUTPUT_TOKENS

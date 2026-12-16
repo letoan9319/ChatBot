@@ -59,6 +59,7 @@ before(async () => {
     "202612150002_original_documents.sql",
     "202612160001_deploy_fallback_and_ai_quota.sql",
     "202612160002_studio_items_and_video.sql",
+    "202612160003_group_chat_and_direct_messages.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1546,4 +1547,163 @@ test("studio items enforce RLS, idempotency, rate limits, video stop, delete, an
   assert.equal(deletedVideo.storage_path, "studio-videos/a/v.mp4");
   assert.equal(deletedVideo.subtitle_path, "studio-videos/a/v.srt");
   await db.query("delete from worker_heartbeats where id=$1", [hbId]);
+});
+
+test("group chat supports reply, edit, soft-delete, and any-member pins with ownership and limits", async () => {
+  const owner = await learner("chat_owner");
+  const alice = await learner("chat_alice");
+  const bob = await learner("chat_bob");
+  const group = await create(owner);
+  const otherGroup = await create(owner);
+  await rpc(alice, "app_join_group", [group.id]);
+  await rpc(bob, "app_join_group", [group.id]);
+
+  // Reply validation rejects cross-group target and includes snippet on valid reply.
+  const foreignMsg = await post(owner, otherGroup.id, "Tin khác nhóm");
+  await assert.rejects(
+    rpc(alice, "app_post_group_message", [group.id, "Trả lời sai nhóm", randomUUID(), foreignMsg.id]),
+    /INVALID_GROUP/,
+  );
+
+  const imgKey = randomUUID();
+  const rootMsg = await rpc(alice, "app_post_group_image_message", [
+    group.id, "Đề bài câu 1", imgKey,
+    Buffer.from("89504e470d0a1a0a00000000", "hex").toString("base64"), "image/png", null,
+  ]);
+  assert.equal(rootMsg.has_image, true);
+
+  const replyMsg = await rpc(bob, "app_post_group_message", [
+    group.id, "Mình ra kết quả 2x", randomUUID(), rootMsg.id,
+  ]);
+  assert.equal(replyMsg.reply_to_id, rootMsg.id);
+  assert.equal(replyMsg.reply_to.username, "chat_alice");
+  assert.equal(replyMsg.reply_to.content, "Đề bài câu 1");
+  assert.equal(replyMsg.reply_to.has_image, true);
+
+  // Edit: only author can edit; stickers & empty text rejected; caption edit allowed on image messages.
+  await assert.rejects(rpc(bob, "app_edit_group_message", [group.id, rootMsg.id, "Sửa hộ"]), /FORBIDDEN/);
+  await assert.rejects(rpc(bob, "app_edit_group_message", [group.id, replyMsg.id, "   "]), /INVALID_GROUP/);
+  const editedReply = await rpc(bob, "app_edit_group_message", [group.id, replyMsg.id, "Mình ra 2x + C"]);
+  assert.equal(editedReply.content, "Mình ra 2x + C");
+  assert.ok(editedReply.edited_at);
+
+  const stickerMsg = await rpc(bob, "app_post_group_sticker", [group.id, "hello", randomUUID(), null]);
+  await assert.rejects(rpc(bob, "app_edit_group_message", [group.id, stickerMsg.id, "Đổi sticker"]), /INVALID_GROUP/);
+
+  // Pinning: any member can pin/unpin up to 5 messages; 6th raises PIN_LIMIT.
+  const pinIds = [rootMsg.id, replyMsg.id, stickerMsg.id];
+  for (let i = 0; i < 3; i++) {
+    const extra = await post(owner, group.id, `Công thức ${i}`);
+    pinIds.push(extra.id);
+  }
+  const firstPins = await rpc(alice, "app_set_group_pin", [group.id, pinIds[0], true]);
+  assert.equal(firstPins.length, 1);
+  assert.equal(firstPins[0].pinned_by_username, "chat_alice");
+  for (let i = 1; i < 5; i++) {
+    await rpc(bob, "app_set_group_pin", [group.id, pinIds[i], true]);
+  }
+  await assert.rejects(rpc(alice, "app_set_group_pin", [group.id, pinIds[5], true]), /PIN_LIMIT/);
+  assert.equal((await rpc(owner, "app_group_pinned_messages", [group.id])).length, 5);
+  const afterUnpin = await rpc(bob, "app_set_group_pin", [group.id, pinIds[1], false]);
+  assert.equal(afterUnpin.length, 4);
+
+  // Soft-delete: author or group owner can revoke; other member forbidden; preserves reply linkage safely.
+  await rpc(bob, "app_set_group_reaction", [group.id, rootMsg.id, "love"]);
+  await assert.rejects(rpc(bob, "app_delete_group_message", [group.id, rootMsg.id]), /FORBIDDEN/);
+  const revoked = await rpc(owner, "app_delete_group_message", [group.id, rootMsg.id]);
+  assert.ok(revoked.deleted_at);
+  assert.equal(revoked.content, "");
+  assert.equal(revoked.has_image, false);
+  assert.equal(revoked.pinned_at, null);
+  assert.deepEqual(revoked.reactions, []);
+
+  // Image fetch, reactions, edits, and pins reject soft-deleted messages.
+  await assert.rejects(rpc(alice, "app_get_group_message_image", [group.id, rootMsg.id]), /NOT_FOUND/);
+  await assert.rejects(rpc(alice, "app_set_group_reaction", [group.id, rootMsg.id, "like"]), /NOT_FOUND/);
+  await assert.rejects(rpc(alice, "app_edit_group_message", [group.id, rootMsg.id, "Sửa lại"]), /NOT_FOUND/);
+  await assert.rejects(rpc(alice, "app_set_group_pin", [group.id, rootMsg.id, true]), /NOT_FOUND/);
+
+  // Reply keeps tombstone info for revoked parent.
+  const list = await rpc(alice, "app_group_messages", [group.id]);
+  const updatedReply = list.find((item) => item.id === replyMsg.id);
+  assert.ok(updatedReply.reply_to.deleted_at);
+  assert.equal(updatedReply.reply_to.content, "");
+  assert.equal(updatedReply.reply_to.has_image, false);
+});
+
+test("direct messages enforce participant RLS, canonical threads, unread counts, and private notifications", async () => {
+  const alice = await learner("dm_alice");
+  const bob = await learner("dm_bob");
+  const outsider = await learner("dm_outsider");
+  const nameless = await learner();
+  assert.ok(nameless);
+
+  // Learner search returns named users matching query and excludes caller and nameless users.
+  const matches = await rpc(alice, "app_search_learners", ["dm_"]);
+  assert.equal(matches.some((u) => u.id === alice), false);
+  assert.equal(matches.some((u) => u.id === nameless), false);
+  assert.ok(matches.some((u) => u.id === bob && u.username === "dm_bob"));
+
+  await assert.rejects(rpc(alice, "app_open_direct_thread", [alice]), /INVALID_INPUT/);
+  await assert.rejects(rpc(alice, "app_open_direct_thread", [randomUUID()]), /NOT_FOUND/);
+
+  const threadA = await rpc(alice, "app_open_direct_thread", [bob]);
+  const threadB = await rpc(bob, "app_open_direct_thread", [alice]);
+  assert.equal(threadA.id, threadB.id);
+  assert.equal(threadA.peer.username, "dm_bob");
+  assert.equal(threadB.peer.username, "dm_alice");
+
+  // Direct messages & images respect strict RLS isolation.
+  await asUser(outsider, async () => {
+    assert.equal((await db.query("select * from direct_threads where id=$1", [threadA.id])).rows.length, 0);
+    assert.equal((await db.query("select * from direct_messages where thread_id=$1", [threadA.id])).rows.length, 0);
+  });
+  await assert.rejects(rpc(outsider, "app_direct_messages", [threadA.id]), /NOT_FOUND/);
+  await assert.rejects(rpc(outsider, "app_post_direct_message", [threadA.id, "Xen vào", randomUUID()]), /NOT_FOUND/);
+
+  // Alice sends text + reply + image; Bob gets unread count & compact notification without leaked text.
+  const m1 = await rpc(alice, "app_post_direct_message", [threadA.id, "SECRET nội dung riêng", randomUUID()]);
+  const m2 = await rpc(alice, "app_post_direct_image_message", [
+    threadA.id, "Xem hình nhé", randomUUID(),
+    Buffer.from("89504e470d0a1a0a00000000", "hex").toString("base64"), "image/png", m1.id,
+  ]);
+  assert.equal(m2.reply_to_id, m1.id);
+  assert.equal(m2.has_image, true);
+
+  const bobThreadsBefore = await rpc(bob, "app_list_direct_threads");
+  assert.equal(bobThreadsBefore.length, 1);
+  assert.equal(bobThreadsBefore[0].unread_count, 2);
+
+  const dmNotices = (await db.query("select * from notifications where user_id=$1 and kind='direct_message'", [bob])).rows;
+  assert.equal(dmNotices.length, 2);
+  assert.ok(dmNotices.every((n) => n.direct_thread_id === threadA.id && !(n.title + n.body).includes("SECRET")));
+
+  // Bob marks thread read -> clears both unread_count and DM notifications for this thread.
+  await rpc(bob, "app_mark_direct_read", [threadA.id]);
+  const bobThreadsAfter = await rpc(bob, "app_list_direct_threads");
+  assert.equal(bobThreadsAfter[0].unread_count, 0);
+  const unreadDmNotices = (await db.query(
+    "select * from notifications where user_id=$1 and kind='direct_message' and read_at is null", [bob],
+  )).rows;
+  assert.equal(unreadDmNotices.length, 0);
+
+  // Edit & soft-delete restricted to sender only.
+  await assert.rejects(rpc(bob, "app_edit_direct_message", [threadA.id, m1.id, "Sửa trộm"]), /FORBIDDEN/);
+  await assert.rejects(rpc(bob, "app_delete_direct_message", [threadA.id, m1.id]), /FORBIDDEN/);
+  const editedDm = await rpc(alice, "app_edit_direct_message", [threadA.id, m1.id, "Nội dung đã sửa"]);
+  assert.equal(editedDm.content, "Nội dung đã sửa");
+  assert.ok(editedDm.edited_at);
+
+  const revokedDm = await rpc(alice, "app_delete_direct_message", [threadA.id, m2.id]);
+  assert.ok(revokedDm.deleted_at);
+  assert.equal(revokedDm.has_image, false);
+  await assert.rejects(rpc(bob, "app_get_direct_message_image", [threadA.id, m2.id]), /NOT_FOUND/);
+
+  // Cursor pagination works cleanly.
+  const stickerDm = await rpc(bob, "app_post_direct_sticker", [threadA.id, "thumbs-up", randomUUID(), m1.id]);
+  assert.equal(stickerDm.sticker_id, "thumbs-up");
+  const allDm = await rpc(bob, "app_direct_messages", [threadA.id]);
+  assert.equal(allDm.length, 3);
+  const beforeLast = await rpc(bob, "app_direct_messages", [threadA.id, stickerDm.created_at]);
+  assert.equal(beforeLast.length, 2);
 });

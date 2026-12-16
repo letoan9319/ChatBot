@@ -7,6 +7,7 @@ import time
 import httpx
 
 from . import deploy_chat
+from .config import DEPLOY_STRUCTURED_OUTPUT_TOKENS
 from .models import LocalModels
 from .openrouter import OpenRouterModels, OutputLimit, ProviderError
 
@@ -107,6 +108,7 @@ class DeployFallbackModels:
     """Use Deploy.com API for chat generation and fall back to local Ollama on rejection."""
 
     supports_thinking_progress = True
+    supports_structured_study = True
 
     def __init__(self, settings, *, clock=None):
         self.settings = settings
@@ -172,6 +174,7 @@ class DeployFallbackModels:
         *,
         on_reset=None,
         research=False,
+        structured=False,
         on_thinking=None,
         on_thinking_token=None,
         question_images=(),
@@ -200,6 +203,12 @@ class DeployFallbackModels:
         self.last_generation_provider = "deploy"
         buffered = []
         saw_content = False
+        if structured:
+            selected_effort = "none" if self.settings.deploy_reasoning_effort == "none" else "low"
+            selected_max_tokens = DEPLOY_STRUCTURED_OUTPUT_TOKENS
+        else:
+            selected_effort = self.settings.deploy_reasoning_effort
+            selected_max_tokens = None
         try:
             for chunk in deploy_chat.generate(
                 self.settings.deploy_api_key,
@@ -207,7 +216,8 @@ class DeployFallbackModels:
                 research=research,
                 model=self.settings.deploy_chat_model,
                 chat_url=self.settings.deploy_chat_url or None,
-                reasoning_effort=self.settings.deploy_reasoning_effort,
+                reasoning_effort=selected_effort,
+                max_output_tokens=selected_max_tokens,
             ):
                 if chunk:
                     saw_content = True

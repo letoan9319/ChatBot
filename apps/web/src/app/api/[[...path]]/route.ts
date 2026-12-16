@@ -79,6 +79,7 @@ const failures: Record<string, [number, string]> = {
   GROUP_LIMIT: [409, "Bạn đã đạt giới hạn nhóm học."],
   GROUP_FULL: [409, "Nhóm học đã đủ thành viên."],
   GROUP_OWNER: [409, "Chủ nhóm không thể rời nhóm học."],
+  PIN_LIMIT: [409, "Mỗi nhóm chỉ ghim tối đa 5 tin nhắn. Hãy bỏ ghim một tin cũ trước."],
   LAST_ADMIN: [409, "Không thể thu hồi quyền của quản trị viên cuối cùng."],
   INVALID_INPUT: [400, "Dữ liệu quản trị không hợp lệ."],
   STORAGE_QUOTA_REACHED: [
@@ -108,10 +109,26 @@ const groupImageSchema = z.object({
   key: uuid,
   image: z.string().min(16).max(699052).regex(/^[A-Za-z0-9+/]+={0,2}$/),
   mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  replyToId: uuid.nullable().optional(),
 }).strict();
 const groupMessageSchema = z.object({
   content: z.string().trim().min(1).max(2000),
   key: uuid,
+  replyToId: uuid.nullable().optional(),
+}).strict();
+const groupStickerSchema = z.object({
+  sticker: z.enum(stickerIds),
+  key: uuid,
+  replyToId: uuid.nullable().optional(),
+}).strict();
+const editMessageSchema = z.object({
+  content: z.string().trim().max(2000),
+}).strict();
+const pinMessageSchema = z.object({
+  pinned: z.boolean(),
+}).strict();
+const openDirectSchema = z.object({
+  targetUserId: uuid,
 }).strict();
 const readNotificationsSchema = z.object({ id: uuid.optional() }).strict();
 const emptyBodySchema = z.object({}).strict();
@@ -220,6 +237,21 @@ const json = (data: unknown, status = 200, extraHeaders?: Record<string, string>
     headers: { "Cache-Control": "private, no-store", ...extraHeaders },
   });
 
+function imageBinaryResponse(data: unknown) {
+  const payload = data && typeof data === "object" ? (data as { image?: unknown; mime?: unknown }) : null;
+  if (!payload || typeof payload.image !== "string" || typeof payload.mime !== "string") {
+    throw new ApiError(404, "Không tìm thấy ảnh.");
+  }
+  return new Response(new Uint8Array(Buffer.from(payload.image, "base64")), {
+    headers: {
+      "Content-Type": payload.mime,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    },
+  });
+}
+
 async function handle(request: NextRequest) {
   try {
     if (
@@ -231,7 +263,7 @@ async function handle(request: NextRequest) {
         "Hệ thống chưa được cấu hình Supabase. Xem hướng dẫn cài đặt.",
       );
     }
-    const imagePost = request.method === "POST" && /^\/api\/groups\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
+    const imagePost = request.method === "POST" && /^\/api\/(?:groups|direct)\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
     // Reviewed lectures, answered practice tests, card batches, and Studio items can exceed 16 KB JSON.
     const lessonPost = request.method === "POST"
       && /^\/api\/(?:course\/manage|practice|cards|studio\/items|studio\/[^/]+\/update)\/?$/.test(request.nextUrl.pathname);
@@ -453,7 +485,7 @@ async function handle(request: NextRequest) {
     if (resource === "notifications") {
       if (method === "GET" && parts.length === 1) {
         const { data, error } = await db.from("notifications")
-          .select("id,kind,title,body,conversation_id,group_id,created_at,read_at")
+          .select("id,kind,title,body,conversation_id,group_id,direct_thread_id,created_at,read_at")
           .eq("user_id", user.id)
           .order("created_at", { ascending: false })
           .order("id", { ascending: false })
@@ -516,11 +548,17 @@ async function handle(request: NextRequest) {
         checkCommunity(error);
         return json(data);
       }
+      if (action === "pinned" && parts.length === 3 && method === "GET") {
+        const { data, error } = await db.rpc("app_group_pinned_messages", { p_group: uuid.parse(rawId) });
+        checkCommunity(error);
+        return json(data ?? []);
+      }
       if (action === "images" && parts.length === 3 && method === "POST") {
         const value = groupImageSchema.parse(await readJsonBody(request, 710_000));
         const { data, error } = await db.rpc("app_post_group_image_message", {
           p_group: uuid.parse(rawId), p_content: value.content, p_key: value.key,
           p_image: value.image, p_mime: value.mime,
+          ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
         });
         checkCommunity(error);
         return json(data, 201);
@@ -530,17 +568,35 @@ async function handle(request: NextRequest) {
           p_group: uuid.parse(rawId), p_message: uuid.parse(parts[3]),
         });
         checkCommunity(error);
-        if (!data || typeof data.image !== "string" || typeof data.mime !== "string") {
-          throw new ApiError(404, "Không tìm thấy ảnh.");
-        }
-        return new Response(new Uint8Array(Buffer.from(data.image, "base64")), {
-          headers: {
-            "Content-Type": data.mime,
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Cross-Origin-Resource-Policy": "same-origin",
-          },
+        return imageBinaryResponse(data);
+      }
+      if (action === "messages" && parts.length === 4 && method === "PATCH") {
+        const value = editMessageSchema.parse(await body());
+        const { data, error } = await db.rpc("app_edit_group_message", {
+          p_group: uuid.parse(rawId),
+          p_message: uuid.parse(parts[3]),
+          p_content: value.content,
         });
+        checkCommunity(error);
+        return json(data);
+      }
+      if (action === "messages" && parts.length === 4 && method === "DELETE") {
+        const { data, error } = await db.rpc("app_delete_group_message", {
+          p_group: uuid.parse(rawId),
+          p_message: uuid.parse(parts[3]),
+        });
+        checkCommunity(error);
+        return json(data);
+      }
+      if (action === "messages" && parts.length === 5 && parts[4] === "pin" && method === "POST") {
+        const value = pinMessageSchema.parse(await body());
+        const { data, error } = await db.rpc("app_set_group_pin", {
+          p_group: uuid.parse(rawId),
+          p_message: uuid.parse(parts[3]),
+          p_pinned: value.pinned,
+        });
+        checkCommunity(error);
+        return json(data ?? []);
       }
       if (action === "messages" && parts.length === 5 && parts[4] === "reaction" && method === "POST") {
         const value = z.object({ reaction: z.enum(Object.keys(groupReactionOptions)).nullable() }).strict().parse(await body());
@@ -570,17 +626,117 @@ async function handle(request: NextRequest) {
           const value = groupMessageSchema.parse(await body());
           const { data, error } = await db.rpc("app_post_group_message", {
             p_group: id, p_content: value.content, p_key: value.key,
+            ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
           });
           checkCommunity(error);
           return json(data, 201);
         }
         if (action === "stickers" && method === "POST") {
-          const value = z.object({ sticker: z.enum(stickerIds), key: uuid }).strict().parse(await body());
+          const value = groupStickerSchema.parse(await body());
           const { data, error } = await db.rpc("app_post_group_sticker", {
             p_group: id, p_sticker: value.sticker, p_key: value.key,
+            ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
           });
           checkCommunity(error);
           return json(data, 201);
+        }
+      }
+    }
+    if (resource === "direct") {
+      if (method === "GET" && parts.length === 1) {
+        const { data, error } = await db.rpc("app_list_direct_threads");
+        checkCommunity(error);
+        return json(data ?? []);
+      }
+      if (method === "GET" && parts.length === 2 && rawId === "users") {
+        const search = (request.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 60);
+        const { data, error } = await db.rpc("app_search_learners", { p_query: search });
+        checkCommunity(error);
+        return json(data ?? []);
+      }
+      if (method === "POST" && parts.length === 2 && rawId === "open") {
+        const value = openDirectSchema.parse(await body());
+        const { data, error } = await db.rpc("app_open_direct_thread", { p_target: value.targetUserId });
+        checkCommunity(error);
+        return json(data);
+      }
+      if (parts.length >= 3) {
+        const id = uuid.parse(rawId);
+        if (action === "messages" && parts.length === 3 && method === "GET") {
+          const before = request.nextUrl.searchParams.get("before");
+          const { data, error } = await db.rpc("app_direct_messages", {
+            p_thread: id,
+            p_before: before === null ? null : z.iso.datetime({ offset: true }).parse(before),
+          });
+          checkCommunity(error);
+          return json(data ?? []);
+        }
+        if (action === "messages" && parts.length === 3 && method === "POST") {
+          const value = groupMessageSchema.parse(await body());
+          const { data, error } = await db.rpc("app_post_direct_message", {
+            p_thread: id,
+            p_content: value.content,
+            p_key: value.key,
+            ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
+          });
+          checkCommunity(error);
+          return json(data, 201);
+        }
+        if (action === "messages" && parts.length === 4 && method === "PATCH") {
+          const value = editMessageSchema.parse(await body());
+          const { data, error } = await db.rpc("app_edit_direct_message", {
+            p_thread: id,
+            p_message: uuid.parse(parts[3]),
+            p_content: value.content,
+          });
+          checkCommunity(error);
+          return json(data);
+        }
+        if (action === "messages" && parts.length === 4 && method === "DELETE") {
+          const { data, error } = await db.rpc("app_delete_direct_message", {
+            p_thread: id,
+            p_message: uuid.parse(parts[3]),
+          });
+          checkCommunity(error);
+          return json(data);
+        }
+        if (action === "images" && parts.length === 3 && method === "POST") {
+          const value = groupImageSchema.parse(await readJsonBody(request, 710_000));
+          const { data, error } = await db.rpc("app_post_direct_image_message", {
+            p_thread: id,
+            p_content: value.content,
+            p_key: value.key,
+            p_image: value.image,
+            p_mime: value.mime,
+            ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
+          });
+          checkCommunity(error);
+          return json(data, 201);
+        }
+        if (action === "images" && parts.length === 4 && method === "GET") {
+          const { data, error } = await db.rpc("app_get_direct_message_image", {
+            p_thread: id,
+            p_message: uuid.parse(parts[3]),
+          });
+          checkCommunity(error);
+          return imageBinaryResponse(data);
+        }
+        if (action === "stickers" && parts.length === 3 && method === "POST") {
+          const value = groupStickerSchema.parse(await body());
+          const { data, error } = await db.rpc("app_post_direct_sticker", {
+            p_thread: id,
+            p_sticker: value.sticker,
+            p_key: value.key,
+            ...(value.replyToId ? { p_reply_to: value.replyToId } : {}),
+          });
+          checkCommunity(error);
+          return json(data, 201);
+        }
+        if (action === "read" && parts.length === 3 && method === "POST") {
+          emptyBodySchema.parse(await body());
+          const { error } = await db.rpc("app_mark_direct_read", { p_thread: id });
+          checkCommunity(error);
+          return json({ ok: true });
         }
       }
     }
@@ -1145,4 +1301,4 @@ async function consumeR2Op(kind: "class_a" | "class_b", count = 1) {
   });
   check(error);
 }
-export { handle as GET, handle as POST, handle as DELETE };
+export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };

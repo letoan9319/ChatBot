@@ -23,7 +23,7 @@ vi.mock("@/core/supabase-server", () => ({
   }),
   storageAdmin: mocks.admin,
 }));
-import { DELETE, GET, POST } from "./[[...path]]/route";
+import { DELETE, GET, PATCH, POST } from "./[[...path]]/route";
 
 const id = "318b12a1-0c59-45a3-bd28-5304d98b92e9";
 const request = (
@@ -1034,5 +1034,80 @@ describe("API authorization and asynchronous boundaries", () => {
     );
     expect(delRes.status).toBe(200);
     expect(await delRes.json()).toEqual({ deleted: true });
+  });
+
+  it("supports group reply, edit, delete, pin, and direct messaging routes", async () => {
+    const targetId = "418b12a1-0c59-45a3-bd28-5304d98b92e9";
+    const replyId = "518b12a1-0c59-45a3-bd28-5304d98b92e9";
+
+    // Group reply passes p_reply_to only when provided.
+    mocks.rpc.mockResolvedValueOnce({ data: { id, reply_to_id: replyId }, error: null });
+    expect((await POST(request(`groups/${id}/messages`, { content: "Trả lời", key: id, replyToId: replyId }))).status).toBe(201);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_post_group_message", {
+      p_group: id, p_content: "Trả lời", p_key: id, p_reply_to: replyId,
+    });
+
+    // Edit & soft-delete group message.
+    mocks.rpc.mockResolvedValueOnce({ data: { id, content: "Đã sửa" }, error: null });
+    const patchRes = await PATCH(new NextRequest(`http://localhost:3000/api/groups/${id}/messages/${replyId}`, {
+      method: "PATCH",
+      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+      body: JSON.stringify({ content: "  Đã sửa " }),
+    }));
+    expect(patchRes.status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_edit_group_message", {
+      p_group: id, p_message: replyId, p_content: "Đã sửa",
+    });
+
+    mocks.rpc.mockResolvedValueOnce({ data: { id: replyId, deleted_at: "2026-12-16T00:00:00Z" }, error: null });
+    const delMsgRes = await DELETE(new NextRequest(`http://localhost:3000/api/groups/${id}/messages/${replyId}`, {
+      method: "DELETE",
+      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+    }));
+    expect(delMsgRes.status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_delete_group_message", {
+      p_group: id, p_message: replyId,
+    });
+
+    // Group pin & PIN_LIMIT error propagation.
+    mocks.rpc.mockResolvedValueOnce({ data: [{ id: replyId }], error: null });
+    expect((await POST(request(`groups/${id}/messages/${replyId}/pin`, { pinned: true }))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_set_group_pin", {
+      p_group: id, p_message: replyId, p_pinned: true,
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "PIN_LIMIT" } });
+    expect((await POST(request(`groups/${id}/messages/${replyId}/pin`, { pinned: true }))).status).toBe(409);
+
+    mocks.rpc.mockResolvedValueOnce({ data: [{ id: replyId }], error: null });
+    expect((await GET(request(`groups/${id}/pinned`))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_group_pinned_messages", { p_group: id });
+
+    // Direct messaging endpoints: user search, open thread, list threads, send, edit, delete, read.
+    mocks.rpc.mockResolvedValueOnce({ data: [{ id: targetId, username: "alice" }], error: null });
+    expect((await GET(request("direct/users?q=alice"))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_search_learners", { p_query: "alice" });
+
+    mocks.rpc.mockResolvedValueOnce({ data: { id, peer: { id: targetId, username: "alice" } }, error: null });
+    expect((await POST(request("direct/open", { targetUserId: targetId }))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_open_direct_thread", { p_target: targetId });
+
+    mocks.rpc.mockResolvedValueOnce({ data: [{ id, unread_count: 1 }], error: null });
+    expect((await GET(request("direct"))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_list_direct_threads");
+
+    mocks.rpc.mockResolvedValueOnce({ data: { id: replyId, content: "Chào bạn" }, error: null });
+    expect((await POST(request(`direct/${id}/messages`, { content: "Chào bạn", key: id, replyToId: targetId }))).status).toBe(201);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_post_direct_message", {
+      p_thread: id, p_content: "Chào bạn", p_key: id, p_reply_to: targetId,
+    });
+
+    mocks.rpc.mockResolvedValueOnce({ data: { mime: "image/png", image: "AQID" }, error: null });
+    const dmImage = await GET(request(`direct/${id}/images/${replyId}`));
+    expect(dmImage.status).toBe(200);
+    expect(dmImage.headers.get("Cache-Control")).toBe("private, no-store");
+
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+    expect((await POST(request(`direct/${id}/read`, {}))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_mark_direct_read", { p_thread: id });
   });
 });

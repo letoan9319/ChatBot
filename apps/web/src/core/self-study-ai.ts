@@ -1,11 +1,17 @@
+import katex from "katex";
 import { z } from "zod";
 import { parseQuizBlocks, type QuizItem } from "./course";
 import { subjects, type Subject, uuid } from "./validation";
 
-/** Remove [S1]-style citation marks and the worker's trailing italic notes from generated text. */
+const WORKER_NOTICE_RE =
+  /^(?:\s*\*[^*].*\*\s*|Kiến thức tổng quát · Không có trích dẫn tài liệu\.|Đã chạm giới hạn độ dài(?:\. Bạn có thể hỏi tiếp về phần còn lại\.)?)\s*$/i;
+
+/** Remove [S1]-style citation marks and trailing worker notes/blank lines from generated text. */
 export function cleanGenerated(text: string) {
   const lines = text.replace(/\s*\[S\d{1,2}\]/g, "").trimEnd().split("\n");
-  while (lines.length && /^\s*\*[^*].*\*\s*$/.test(lines[lines.length - 1])) lines.pop();
+  while (lines.length && (!lines[lines.length - 1].trim() || WORKER_NOTICE_RE.test(lines[lines.length - 1]))) {
+    lines.pop();
+  }
   return lines.join("\n").trim();
 }
 
@@ -16,14 +22,41 @@ const sourceHint = (withDocuments: boolean) => withDocuments ? "dựa trên tài
  * Card request. Phrased as a concept request so the worker explains rather than withholds answers
  * (its exercise guidance hides final answers for phrases like "tính đạo hàm" or "giải bài").
  */
-export function cardPrompt(scope: string, subject: Subject, count: number, withDocuments: boolean) {
-  return [
-    `Soạn ${count} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
-    "Mỗi thẻ kiểm tra đúng một ý độc lập: mặt trước là 1 câu hỏi ngắn gọn rõ ngữ cảnh, mặt sau là đáp án chính xác trong 1–3 câu hoặc công thức hoàn chỉnh.",
-    "Quy tắc công thức KaTeX: bọc công thức ngắn bằng $...$, công thức dài đặt dòng riêng trong $$...$$, cân bằng mọi dấu $, không bọc công thức trong dấu `, không viết \\$ hay xuống dòng bên trong $...$, không đặt chữ tiếng Việt trong $...$.",
+export function cardPrompt(
+  scope: string,
+  subject: Subject,
+  count: number,
+  withDocuments: boolean,
+  excludeFronts: string[] = [],
+) {
+  const safeCount = Math.max(1, Math.min(50, Math.round(count)));
+  const lines = [
+    `Soạn ${safeCount} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
+    `Đánh số liên tiếp từ Thẻ 1 đến Thẻ ${safeCount}, đúng đủ ${safeCount} thẻ.`,
+    "Mỗi thẻ kiểm tra đúng một ý độc lập: mặt trước là 1 câu hỏi ngắn gọn rõ ngữ cảnh, mặt sau là đáp án ngắn gọn chính xác trong 1–2 câu hoặc công thức hoàn chỉnh.",
+    "Quy tắc công thức KaTeX: bọc công thức ngắn bằng $...$, công thức dài đặt dòng riêng trong $$...$$, cân bằng mọi dấu $ và ngoặc {}, không bọc công thức trong dấu `, không viết \\$ hay xuống dòng bên trong $...$, không đặt chữ tiếng Việt trong $...$.",
     "Chỉ viết các thẻ theo đúng mẫu, không thêm lời dẫn:",
     "Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>",
-  ].join("\n");
+  ];
+  if (excludeFronts.length > 0) {
+    const dedupPrefix = "Không lặp lại các câu hỏi đã có: ";
+    let budget = 1950 - lines.join("\n").length - 1 - dedupPrefix.length;
+    if (budget > 24) {
+      const kept: string[] = [];
+      for (const rawFront of excludeFronts) {
+        const item = rawFront.replace(/\s+/g, " ").trim().slice(0, 72);
+        if (!item) continue;
+        const sep = kept.length ? "; " : "";
+        if (item.length + sep.length > budget) break;
+        kept.push(item);
+        budget -= item.length + sep.length;
+      }
+      if (kept.length) {
+        lines.push(`${dedupPrefix}${kept.join("; ")}.`);
+      }
+    }
+  }
+  return lines.join("\n");
 }
 
 const CARD_TEX_COMMAND = /\\(?:frac|dfrac|tfrac|sqrt|lim|sum|prod|int|sin|cos|tan|cot|log|ln|exp|infty|pi|theta|alpha|beta|gamma|delta|varepsilon|epsilon|lambda|mu|sigma|omega|phi|varphi|psi|rho|tau|Delta|Sigma|Omega|Gamma|partial|nabla|forall|exists|leq|geq|neq|le|ge|ne|approx|equiv|in|notin|subset|cup|cap|to|rightarrow|leftrightarrow|Rightarrow|Leftrightarrow|implies|iff|cdot|times|vec|mathbb|mathrm|mathbf|det|rank|dim)\b/;
@@ -101,11 +134,20 @@ function balanceLineSingleDollars(line: string): string {
   return normalized;
 }
 
+function convertTexBracketDelimiters(text: string): string {
+  return text
+    .replace(/[ \t]*(?<!\\)\\\[([\s\S]+?)\\\]/g, (_, inner: string, offset: number, src: string) => {
+      const prefix = offset > 0 && src[offset - 1] !== "\n" ? "\n" : "";
+      return `${prefix}$$\n${inner.trim()}\n$$`;
+    })
+    .replace(/(?<!\\)\\\(([^\r\n]+?)\\\)/g, (_, inner: string) => `$${inner.trim()}$`);
+}
+
 /** Clean common 4B model LaTeX delimiter mistakes in generated flashcards before saving or rendering. */
 export function sanitizeCardMath(text: string): string {
-  const unescaped = unescapeDollarPairs(unwrapBacktickMath(text.replace(/\r\n?/g, "\n")));
+  const normalized = convertTexBracketDelimiters(unescapeDollarPairs(unwrapBacktickMath(text.replace(/\r\n?/g, "\n"))));
   const blocks: string[] = [];
-  const withPlaceholders = unescaped.replace(DISPLAY_BLOCK_RE, (block) => {
+  const withPlaceholders = normalized.replace(DISPLAY_BLOCK_RE, (block) => {
     const token = `\u0000BLOCK_${blocks.length}\u0000`;
     blocks.push(block);
     return token;
@@ -115,6 +157,54 @@ export function sanitizeCardMath(text: string): string {
     .map(balanceLineSingleDollars)
     .join("\n");
   return balanced.replace(/\u0000BLOCK_(\d+)\u0000/g, (_, idx) => blocks[Number(idx)] ?? "").trim();
+}
+
+/** Validate that every KaTeX expression in a card parses cleanly without truncated formulas or stray delimiters. */
+export function hasValidCardMath(text: string): boolean {
+  const source = text.replace(/\r\n?/g, "\n");
+  const withoutEscapedDollars = source.replace(/\\\$/g, "");
+  const displayExprs: string[] = [];
+  const withoutDisplay = withoutEscapedDollars.replace(/\$\$([\s\S]*?)\$\$/g, (_, inner: string) => {
+    displayExprs.push(inner);
+    return "\n";
+  });
+
+  if (withoutDisplay.includes("$$")) return false;
+
+  for (const expr of displayExprs) {
+    const trimmed = expr.trim();
+    if (!trimmed) return false;
+    try {
+      katex.renderToString(trimmed, { throwOnError: true, strict: "ignore", displayMode: true });
+    } catch {
+      return false;
+    }
+  }
+
+  const proseSegments: string[] = [];
+  for (const line of withoutDisplay.split("\n")) {
+    const positions = findSingleDollarPositions(line);
+    if (positions.length % 2 !== 0) return false;
+    let cursor = 0;
+    for (let i = 0; i < positions.length; i += 2) {
+      const start = positions[i];
+      const end = positions[i + 1];
+      proseSegments.push(line.slice(cursor, start));
+      const expr = line.slice(start + 1, end).trim();
+      if (!expr) return false;
+      try {
+        katex.renderToString(expr, { throwOnError: true, strict: "ignore", displayMode: false });
+      } catch {
+        return false;
+      }
+      cursor = end + 1;
+    }
+    proseSegments.push(line.slice(cursor));
+  }
+
+  const leftoverProse = proseSegments.join("\n").replace(/`[^`\r\n]*`/g, "");
+  if (CARD_TEX_COMMAND.test(leftoverProse)) return false;
+  return true;
 }
 
 export function quizPrompt(scope: string, subject: Subject, count: number, withDocuments: boolean) {
@@ -128,8 +218,8 @@ export function quizPrompt(scope: string, subject: Subject, count: number, withD
 
 export type GeneratedCard = { front: string; back: string };
 
-/** Read "Thẻ N:" blocks with "Hỏi:" and "Đáp:" parts; the answer may span several lines. */
-export function parseCards(answer: string, limit = 30): GeneratedCard[] {
+/** Read "Thẻ N:" blocks with "Hỏi:" and "Đáp:" parts; reject incomplete cards or broken KaTeX formulas. */
+export function parseCards(answer: string, limit = 50): GeneratedCard[] {
   const cards: GeneratedCard[] = [];
   const blocks = cleanGenerated(answer).split(/^\s*\**\s*Thẻ\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
   for (const block of blocks) {
@@ -149,7 +239,16 @@ export function parseCards(answer: string, limit = 30): GeneratedCard[] {
       front: sanitizeCardMath(front.join(" ").trim()),
       back: sanitizeCardMath(back.join("\n").trim()),
     };
-    if (card.front && card.back && card.front.length <= 500 && card.back.length <= 1000) cards.push(card);
+    if (
+      card.front
+      && card.back
+      && card.front.length <= 500
+      && card.back.length <= 1000
+      && hasValidCardMath(card.front)
+      && hasValidCardMath(card.back)
+    ) {
+      cards.push(card);
+    }
     if (cards.length === limit) break;
   }
   return cards;

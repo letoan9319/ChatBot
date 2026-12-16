@@ -8,6 +8,16 @@ import { stickerIds, stickerLabels, type AvatarId, type StickerId } from "@/core
 import { PixelAvatar } from "./pixel-avatar";
 import { PixelNavigationIcon, SidebarIcon } from "./sidebar-icon";
 import { normalizeSearch } from "@/core/document-catalog";
+import {
+  detectMentionToken,
+  formatDateDivider,
+  formatGroupMentions,
+  insertMathTemplate,
+  insertMentionToken,
+  isSameCalendarDay,
+  mergeChronologicalMessages,
+  shouldGroupMessage,
+} from "@/core/chat-formatting";
 import { subjects } from "@/core/validation";
 import { Markdown } from "./markdown";
 import { SelectField } from "./select-field";
@@ -25,9 +35,21 @@ type StudyGroup = {
   joined: boolean;
   owned?: boolean;
 };
-type GroupMessage = {
+
+type ReplyPreview = {
   id: string;
-  group_id: string;
+  user_id: string;
+  username: string;
+  content: string;
+  has_image?: boolean;
+  sticker_id?: StickerId | null;
+  deleted_at?: string | null;
+};
+
+type ChatMessage = {
+  id: string;
+  group_id?: string;
+  thread_id?: string;
   user_id: string;
   username: string | null;
   content: string;
@@ -35,18 +57,52 @@ type GroupMessage = {
   sticker_id?: StickerId | null;
   avatar_id?: AvatarId | null;
   reactions?: GroupReactionSummary[];
+  reply_to_id?: string | null;
+  reply_to?: ReplyPreview | null;
+  edited_at?: string | null;
+  deleted_at?: string | null;
+  pinned_at?: string | null;
+  pinned_by?: string | null;
+  pinned_by_username?: string | null;
   created_at: string;
 };
-const groupEmojis = [0x1f600, 0x1f602, 0x1f914, 0x1f44d, 0x1f64c, 0x2764, 0x1f4da, 0x1f389];
-type MessageSnapshot = { groupId: string; items: GroupMessage[] | null };
-type RetryKey = { signature: string; key: string };
-type GroupRoster = {
-  can_edit: boolean;
-  members: Array<{ id: string; username: string; is_owner: boolean; avatar_id?: AvatarId | null }>;
+
+type GroupMember = {
+  id: string;
+  username: string;
+  is_owner: boolean;
+  avatar_id?: AvatarId | null;
 };
 
+type GroupRoster = {
+  can_edit: boolean;
+  members: GroupMember[];
+};
+
+type LearnerSummary = {
+  id: string;
+  username: string;
+  avatar_id?: AvatarId | null;
+};
+
+type DirectThread = {
+  id: string;
+  created_at: string;
+  last_message_at: string;
+  peer: LearnerSummary;
+  last_message_preview: string;
+  last_sender_id: string | null;
+  unread_count: number;
+};
+
+const groupEmojis = [0x1f600, 0x1f602, 0x1f914, 0x1f44d, 0x1f64c, 0x2764, 0x1f4da, 0x1f389];
+type MessageSnapshot = { roomKey: string; items: ChatMessage[] | null };
+type RetryKey = { signature: string; key: string };
+
 class CommunityError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
 }
 
 async function responseData(response: Response) {
@@ -68,18 +124,73 @@ function messageTime(value: string, full = false) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("vi-VN", full
     ? { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }
-    : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    : { hour: "2-digit", minute: "2-digit" });
+}
+
+export function snippetForMessage(message: {
+  content: string;
+  has_image?: boolean;
+  sticker_id?: StickerId | null;
+  deleted_at?: string | null;
+}) {
+  if (message.deleted_at) return "Tin nhắn đã được thu hồi";
+  if (message.sticker_id) return `[Nhãn dán: ${stickerLabels[message.sticker_id] ?? message.sticker_id}]`;
+  const trimmed = message.content.trim();
+  if (message.has_image && !trimmed) return "[Hình ảnh]";
+  if (message.has_image) return `[Ảnh] ${trimmed}`;
+  return trimmed;
 }
 
 const subjectOptions = Object.entries(subjects).map(([value, label]) => ({ value, label }));
 const filterOptions = [{ value: "", label: "Tất cả môn học" }, ...subjectOptions];
 
-function GroupMembers({ group, onSaved, onDeleted }: {
+function ChatActionGlyph({ kind }: { kind: "reply" | "pin" | "edit" | "delete" | "direct" }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      {kind === "reply" && (
+        <>
+          <polyline points="9 14 4 9 9 4" />
+          <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+        </>
+      )}
+      {kind === "pin" && (
+        <>
+          <path d="M12 17v5" />
+          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76Z" />
+        </>
+      )}
+      {kind === "edit" && (
+        <>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </>
+      )}
+      {kind === "delete" && (
+        <>
+          <path d="M3 6h18" />
+          <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        </>
+      )}
+      {kind === "direct" && (
+        <>
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function GroupMembers({ group, userId, initialRoster, onRosterLoaded, onOpenDirect, onSaved, onDeleted }: {
   group: StudyGroup;
+  userId: string;
+  initialRoster: GroupRoster | null;
+  onRosterLoaded: (roster: GroupRoster) => void;
+  onOpenDirect: (targetUserId: string) => void;
   onSaved: (group: StudyGroup, notice: string) => void;
   onDeleted: () => void;
 }) {
-  const [roster, setRoster] = useState<GroupRoster | null>(null);
+  const [roster, setRoster] = useState<GroupRoster | null>(initialRoster);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [editing, setEditing] = useState(false);
@@ -94,11 +205,16 @@ function GroupMembers({ group, onSaved, onDeleted }: {
       .then(responseData)
       .then((value) => {
         if (!Array.isArray(value?.members)) throw new Error("Danh sách thành viên chưa sẵn sàng.");
-        if (!controller.signal.aborted) setRoster(value);
+        if (!controller.signal.aborted) {
+          setRoster(value);
+          onRosterLoaded(value);
+        }
       })
-      .catch((error: unknown) => { if (!controller.signal.aborted) setError(errorText(error)); });
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setError(errorText(err));
+      });
     return () => controller.abort();
-  }, [group.id, group.member_count, retry]);
+  }, [group.id, group.member_count, onRosterLoaded, retry]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -115,16 +231,19 @@ function GroupMembers({ group, onSaved, onDeleted }: {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: String(fields.get("name")).trim(), description: String(fields.get("description")).trim() }),
       }));
-      if (!controller.signal.aborted) { onSaved(updated, "Đã lưu thông tin nhóm."); setEditing(false); }
-    } catch (error) {
-      if (!controller.signal.aborted) setError(errorText(error));
+      if (!controller.signal.aborted) {
+        onSaved(updated, "Đã lưu thông tin nhóm.");
+        setEditing(false);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setError(errorText(err));
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setSaving(false);
     }
   }
 
-  async function moderate(member?: GroupRoster["members"][number]) {
+  async function moderate(member?: GroupMember) {
     if (pending.current || !roster?.can_edit || member?.is_owner) return;
     const prompt = member
       ? `Loại ${member.username} khỏi nhóm? Tin nhắn đã gửi của thành viên này sẽ được giữ lại.`
@@ -142,63 +261,110 @@ function GroupMembers({ group, onSaved, onDeleted }: {
       }));
       if (controller.signal.aborted) return;
       if (member) {
-        setRoster({ ...roster, members: roster.members.filter((item) => item.id !== member.id) });
+        const nextRoster = { ...roster, members: roster.members.filter((item) => item.id !== member.id) };
+        setRoster(nextRoster);
+        onRosterLoaded(nextRoster);
         setRetry((value) => value + 1);
         onSaved(result, `Đã loại ${member.username} khỏi nhóm.`);
       } else {
         onDeleted();
       }
-    } catch (error) {
-      if (!controller.signal.aborted) setError(errorText(error));
+    } catch (err) {
+      if (!controller.signal.aborted) setError(errorText(err));
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setSaving(false);
     }
   }
 
-  return <section className={styles.membersPanel} aria-label="Thành viên và thông tin nhóm">
-    {group.description && <p className={styles.memberDescription}>{group.description}</p>}
-    {error && <p role="alert">{error}</p>}
-    {!roster && (error
-      ? <button type="button" className={styles.leaveButton} onClick={() => setRetry(retry + 1)}>Thử lại</button>
-      : <p role="status">Đang tải thành viên…</p>)}
-    {roster && <>
-      <ul className={styles.memberList}>{roster.members.map((member) =>
-        <li key={member.id}>
-          <PixelAvatar className={styles.memberAvatar} avatar={member.avatar_id} username={member.username} />
-          <strong>{member.username}</strong>
-          {member.is_owner ? <span className={styles.subjectTag}>Chủ nhóm</span>
-            : roster.can_edit && <button type="button" className={styles.dangerButton}
-              disabled={saving || editing} aria-label={`Loại ${member.username} khỏi nhóm`}
-              onClick={() => void moderate(member)}>Loại</button>}
-        </li>
-      )}</ul>
-      {roster.can_edit && !editing && <div className={styles.memberActions}>
-        <button type="button" className={styles.leaveButton} disabled={saving}
-          onClick={() => setEditing(true)}>Sửa thông tin nhóm</button>
-        <button type="button" className={styles.dangerButton} disabled={saving}
-          onClick={() => void moderate()}>Xóa nhóm</button>
-      </div>}
-      {editing && <form className={styles.createForm} onSubmit={save}>
-        <label htmlFor={`${id}-name`}>Tên nhóm</label>
-        <input id={`${id}-name`} name="name" defaultValue={group.name} minLength={3} maxLength={80} required disabled={saving} />
-        <label htmlFor={`${id}-description`}>Giới thiệu</label>
-        <textarea id={`${id}-description`} name="description" defaultValue={group.description} maxLength={500} disabled={saving} />
-        <div className={styles.formActions}>
-          <button type="button" className={styles.secondaryButton} disabled={saving} onClick={() => { setEditing(false); setError(""); }}>Hủy</button>
-          <button type="submit" className={styles.primaryButton} disabled={saving}>{saving ? "Đang lưu…" : "Lưu thay đổi"}</button>
-        </div>
-      </form>}
-    </>}
-  </section>;
+  return (
+    <section className={styles.membersPanel} aria-label="Thành viên và thông tin nhóm">
+      {group.description && <p className={styles.memberDescription}>{group.description}</p>}
+      {error && <p role="alert">{error}</p>}
+      {!roster && (error
+        ? <button type="button" className={styles.leaveButton} onClick={() => setRetry(retry + 1)}>Thử lại</button>
+        : <p role="status">Đang tải thành viên…</p>)}
+      {roster && (
+        <>
+          <ul className={styles.memberList}>
+            {roster.members.map((member) => (
+              <li key={member.id}>
+                <PixelAvatar className={styles.memberAvatar} avatar={member.avatar_id} username={member.username} />
+                <strong>{member.username}</strong>
+                {member.is_owner && <span className={styles.subjectTag}>Chủ nhóm</span>}
+                {member.id !== userId && (
+                  <button
+                    type="button"
+                    className={styles.dmMemberButton}
+                    disabled={saving || editing}
+                    aria-label={`Nhắn riêng với ${member.username}`}
+                    onClick={() => onOpenDirect(member.id)}
+                  >
+                    Nhắn riêng
+                  </button>
+                )}
+                {!member.is_owner && roster.can_edit && (
+                  <button
+                    type="button"
+                    className={styles.dangerButton}
+                    disabled={saving || editing}
+                    aria-label={`Loại ${member.username} khỏi nhóm`}
+                    onClick={() => void moderate(member)}
+                  >
+                    Loại
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {roster.can_edit && !editing && (
+            <div className={styles.memberActions}>
+              <button type="button" className={styles.leaveButton} disabled={saving} onClick={() => setEditing(true)}>
+                Sửa thông tin nhóm
+              </button>
+              <button type="button" className={styles.dangerButton} disabled={saving} onClick={() => void moderate()}>
+                Xóa nhóm
+              </button>
+            </div>
+          )}
+          {editing && (
+            <form className={styles.createForm} onSubmit={save}>
+              <label htmlFor={`${id}-name`}>Tên nhóm</label>
+              <input id={`${id}-name`} name="name" defaultValue={group.name} minLength={3} maxLength={80} required disabled={saving} />
+              <label htmlFor={`${id}-description`}>Giới thiệu</label>
+              <textarea id={`${id}-description`} name="description" defaultValue={group.description} maxLength={500} disabled={saving} />
+              <div className={styles.formActions}>
+                <button type="button" className={styles.secondaryButton} disabled={saving} onClick={() => { setEditing(false); setError(""); }}>
+                  Hủy
+                </button>
+                <button type="submit" className={styles.primaryButton} disabled={saving}>
+                  {saving ? "Đang lưu…" : "Lưu thay đổi"}
+                </button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+    </section>
+  );
 }
 
-export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }: {
+export function StudyGroups({
+  initialGroupId,
+  onSelectGroup,
+  initialDirectThreadId,
+  onSelectDirectThread,
+  userId,
+  username,
+}: {
   initialGroupId?: string | null;
   onSelectGroup?: (id: string | null) => void;
+  initialDirectThreadId?: string | null;
+  onSelectDirectThread?: (id: string | null) => void;
   username?: string;
   userId: string;
 }) {
+  const [sidebarMode, setSidebarMode] = useState<"groups" | "direct">(initialDirectThreadId ? "direct" : "groups");
   const [subject, setSubject] = useState("");
   const [groupQuery, setGroupQuery] = useState("");
   const [joinedOnly, setJoinedOnly] = useState(false);
@@ -210,7 +376,7 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
   const [listRefresh, setListRefresh] = useState(0);
   const [selectedGroup, setSelectedGroup] = useState<StudyGroup | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [mobileRoom, setMobileRoom] = useState(Boolean(initialGroupId));
+  const [mobileRoom, setMobileRoom] = useState(Boolean(initialGroupId || initialDirectThreadId));
   const [creating, setCreating] = useState(false);
   const [createSubject, setCreateSubject] = useState<Subject>("calculus");
   const [name, setName] = useState("");
@@ -219,11 +385,38 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
   const [savingGroup, setSavingGroup] = useState(false);
   const [membershipBusy, setMembershipBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
+
+  const [rosterCache, setRosterCache] = useState<Record<string, GroupRoster>>({});
+  const [pinnedMessages, setPinnedMessages] = useState<ChatMessage[]>([]);
+  const [pinsExpanded, setPinsExpanded] = useState(false);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
+
+  const [directThreads, setDirectThreads] = useState<DirectThread[] | null>(null);
+  const [directThreadsError, setDirectThreadsError] = useState("");
+  const [directRefresh, setDirectRefresh] = useState(0);
+  const [activeDirectThread, setActiveDirectThread] = useState<DirectThread | null>(null);
+  const [learnerQuery, setLearnerQuery] = useState("");
+  const [learnerResults, setLearnerResults] = useState<LearnerSummary[]>([]);
+  const [learnersLoading, setLearnersLoading] = useState(false);
+  const [openingDirectId, setOpeningDirectId] = useState<string | null>(null);
+
   const [messageSnapshot, setMessageSnapshot] = useState<MessageSnapshot | null>(null);
   const [messagesError, setMessagesError] = useState("");
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [messageRefresh, setMessageRefresh] = useState(0);
+
   const [draft, setDraft] = useState("");
   const [image, setImage] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{ id: string; content: string } | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionState, setMentionState] = useState<{ start: number; query: string } | null>(null);
+
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [reactionMenu, setReactionMenu] = useState<string | null>(null);
   const [reacting, setReacting] = useState(false);
@@ -231,8 +424,11 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
   const [sending, setSending] = useState(false);
   const [hasNewMessages, setHasNewMessages] = useState(false);
   const [notice, setNotice] = useState("");
+
   const selectedId = useRef<string | null>(initialGroupId ?? null);
   const initialId = useRef(initialGroupId);
+  const selectedDirectId = useRef<string | null>(initialDirectThreadId ?? null);
+  const initialDirectId = useRef(initialDirectThreadId);
   const createKey = useRef<RetryKey | null>(null);
   const messageKey = useRef<RetryKey | null>(null);
   const mutationControllers = useRef(new Set<AbortController>());
@@ -243,23 +439,48 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
   const imagePicker = useRef<HTMLInputElement>(null);
   const nearBottom = useRef(true);
   const anchor = useRef<{ id: string; top: number } | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lightboxReturnFocus = useRef<HTMLElement | null>(null);
+  const lightboxCloseBtn = useRef<HTMLButtonElement>(null);
+  const lastMarkedRead = useRef<string>("");
+
   const formId = useId();
   const roomTitleId = useId();
   const messageSearchId = useId();
   const messageSearchButton = useRef<HTMLButtonElement>(null);
-  const activeGroupId = selectedGroup?.joined ? selectedGroup.id : null;
+
+  const activeGroupId = sidebarMode === "groups" && selectedGroup?.joined ? selectedGroup.id : null;
+  const activeDirectId = sidebarMode === "direct" && activeDirectThread ? activeDirectThread.id : null;
+  const activeRoomKind: "group" | "direct" | null = activeGroupId ? "group" : activeDirectId ? "direct" : null;
+  const activeRoomId = activeGroupId ?? activeDirectId;
+  const activeRoomKey = activeRoomKind && activeRoomId ? `${activeRoomKind}:${activeRoomId}` : null;
+  const activeBasePath = activeRoomKind && activeRoomId
+    ? `/${activeRoomKind === "group" ? "groups" : "direct"}/${encodeURIComponent(activeRoomId)}`
+    : null;
+
   const groups = groupSnapshot?.subject === subject ? groupSnapshot.items : null;
-  const messages = activeGroupId && messageSnapshot?.groupId === activeGroupId ? messageSnapshot.items : null;
+  const messages = activeRoomKey && messageSnapshot?.roomKey === activeRoomKey ? messageSnapshot.items : null;
   const groupTerm = normalizeSearch(groupQuery);
   const visibleGroups = groups?.filter((group) => (!joinedOnly || group.joined) &&
     (!groupTerm || normalizeSearch(`${group.name} ${group.description}`).includes(groupTerm)));
+
   const showMembers = Boolean(activeGroupId && memberRoom === activeGroupId);
-  const showMessageSearch = Boolean(activeGroupId && messageSearch?.room === activeGroupId);
+  const showMessageSearch = Boolean(activeRoomKey && messageSearch?.room === activeRoomKey);
   const messageQuery = showMessageSearch ? messageSearch?.query ?? "" : "";
   const messageTerm = normalizeSearch(messageQuery);
   const visibleMessages = messageTerm ? messages?.filter((message) =>
     normalizeSearch(`${message.username ?? ""} ${message.content} ${message.sticker_id ? stickerLabels[message.sticker_id] ?? "" : ""}`)
       .includes(messageTerm)) : messages;
+
+  const activeMembers = activeGroupId ? (rosterCache[activeGroupId]?.members ?? []) : [];
+  const mentionCandidates = activeGroupId && mentionState
+    ? activeMembers
+        .filter((member) => member.id !== userId && member.username.toLowerCase().includes(mentionState.query.toLowerCase()))
+        .slice(0, 6)
+    : [];
+  const safeMentionIndex = mentionCandidates.length > 0 ? Math.min(mentionIndex, mentionCandidates.length - 1) : 0;
+
+  const totalDmUnread = (directThreads ?? []).reduce((sum, thread) => sum + (thread.unread_count || 0), 0);
 
   useEffect(() => {
     alive.current = true;
@@ -267,25 +488,74 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
       alive.current = false;
       for (const controller of mutationControllers.current) controller.abort();
       mutationControllers.current.clear();
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!image || typeof URL.createObjectURL !== "function") {
+      setImagePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setImagePreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL?.(url);
+    };
+  }, [image]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    lightboxCloseBtn.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setLightboxImage(null);
+        lightboxReturnFocus.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxImage]);
 
   useEffect(() => {
     if (initialId.current === initialGroupId) return;
     initialId.current = initialGroupId;
     if (!initialGroupId) return;
+    setSidebarMode("groups");
     selectedId.current = initialGroupId;
     setSelectedGroup((current) => current?.id === initialGroupId ? current : null);
     setUnavailable(false);
     setActionError("");
     setDraft("");
     setImage(null);
+    setReplyTarget(null);
+    setEditingMessage(null);
+    setMentionState(null);
     setEmojiOpen(false);
     setSubject("");
     setMobileRoom(true);
     nearBottom.current = true;
     setListRefresh((current) => current + 1);
   }, [initialGroupId]);
+
+  useEffect(() => {
+    if (initialDirectId.current === initialDirectThreadId) return;
+    initialDirectId.current = initialDirectThreadId;
+    if (!initialDirectThreadId) return;
+    setSidebarMode("direct");
+    selectedDirectId.current = initialDirectThreadId;
+    setMobileRoom(true);
+    setActionError("");
+    setDraft("");
+    setImage(null);
+    setReplyTarget(null);
+    setEditingMessage(null);
+    setMentionState(null);
+    setEmojiOpen(false);
+    nearBottom.current = true;
+    setDirectRefresh((current) => current + 1);
+  }, [initialDirectThreadId]);
 
   useEffect(() => {
     let disposed = false;
@@ -314,8 +584,8 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
           setSelectedGroup(null);
           setUnavailable(true);
         }
-      } catch (error) {
-        if (!disposed && !current.signal.aborted && request === version) setGroupsError(errorText(error));
+      } catch (err) {
+        if (!disposed && !current.signal.aborted && request === version) setGroupsError(errorText(err));
       } finally {
         if (!disposed && request === version) setGroupsLoading(false);
         if (controller === current) controller = null;
@@ -335,17 +605,117 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
   }, [subject, listRefresh]);
 
   useEffect(() => {
-    if (!activeGroupId) return;
-    const groupId = activeGroupId;
+    let disposed = false;
+    let controller: AbortController | null = null;
+    async function refreshDirectThreads(force = false) {
+      if (controller && !force) return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      try {
+        const result = await responseData(await fetch("/api/direct", { cache: "no-store", signal: current.signal }));
+        if (!Array.isArray(result)) throw new Error("Danh sách nhắn riêng chưa hợp lệ.");
+        if (disposed) return;
+        setDirectThreads(result);
+        setDirectThreadsError("");
+        if (selectedDirectId.current) {
+          const matched = result.find((thread: DirectThread) => thread.id === selectedDirectId.current);
+          if (matched) setActiveDirectThread(matched);
+        }
+      } catch (err) {
+        if (!disposed && !current.signal.aborted) {
+          if (err instanceof CommunityError && err.status === 503) {
+            setDirectThreadsError(err.message);
+          } else {
+            setDirectThreadsError((previous) => previous || errorText(err));
+          }
+        }
+      } finally {
+        if (controller === current) controller = null;
+      }
+    }
+    void refreshDirectThreads();
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refreshDirectThreads(); }, 15_000);
+    const onFocus = () => { void refreshDirectThreads(true); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      disposed = true;
+      controller?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [directRefresh]);
+
+  useEffect(() => {
+    if (sidebarMode !== "direct") return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLearnersLoading(true);
+      void fetch(`/api/direct/users?q=${encodeURIComponent(learnerQuery.trim())}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then(responseData)
+        .then((items) => {
+          if (!controller.signal.aborted && Array.isArray(items)) {
+            setLearnerResults(items);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!controller.signal.aborted) setLearnersLoading(false);
+        });
+    }, learnerQuery.trim() ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sidebarMode, learnerQuery]);
+
+  // Auto-load group roster & pinned messages when opening a joined group so @mention and pins work immediately.
+  useEffect(() => {
+    if (!activeGroupId) {
+      setPinnedMessages([]);
+      setPinsExpanded(false);
+      return;
+    }
+    const controller = new AbortController();
+    void fetch(`/api/groups/${encodeURIComponent(activeGroupId)}/members`, { cache: "no-store", signal: controller.signal })
+      .then(responseData)
+      .then((value) => {
+        if (!controller.signal.aborted && Array.isArray(value?.members)) {
+          setRosterCache((previous) => ({ ...previous, [activeGroupId]: value }));
+        }
+      })
+      .catch(() => undefined);
+
+    void fetch(`/api/groups/${encodeURIComponent(activeGroupId)}/pinned`, { cache: "no-store", signal: controller.signal })
+      .then(responseData)
+      .then((items) => {
+        if (!controller.signal.aborted && Array.isArray(items)) {
+          setPinnedMessages(items);
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activeGroupId, selectedGroup?.member_count]);
+
+  useEffect(() => {
+    if (!activeRoomKey || !activeBasePath) return;
+    const roomKey = activeRoomKey;
+    const roomKind = activeRoomKind;
+    const roomId = activeRoomId!;
+    const basePath = activeBasePath;
     let disposed = false;
     let version = 0;
     let controller: AbortController | null = null;
-    if (messageSnapshotRef.current?.groupId !== groupId) {
-      const snapshot = { groupId, items: null };
+    if (messageSnapshotRef.current?.roomKey !== roomKey) {
+      const snapshot = { roomKey, items: null };
       messageSnapshotRef.current = snapshot;
       setMessageSnapshot(snapshot);
       setMessagesError("");
       setHasNewMessages(false);
+      setHasOlder(false);
       nearBottom.current = true;
       anchor.current = null;
     }
@@ -356,33 +726,56 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
       controller = current;
       const request = ++version;
       try {
-        const result = await responseData(await fetch(`/api/groups/${encodeURIComponent(groupId)}/messages`, { cache: "no-store", signal: current.signal }));
-        const items: GroupMessage[] = Array.isArray(result) ? result : result?.items;
+        const result = await responseData(await fetch(`/api${basePath}/messages`, { cache: "no-store", signal: current.signal }));
+        const items: ChatMessage[] = Array.isArray(result) ? result : result?.items;
         if (!Array.isArray(items)) throw new Error("Tin nhắn chưa hợp lệ. Vui lòng thử tải lại.");
         if (disposed || request !== version) return;
-        const bounded = items.slice(-50);
         const previous = messageSnapshotRef.current;
-        const lastId = previous?.groupId === groupId ? previous.items?.at(-1)?.id : undefined;
-        if (lastId && bounded.at(-1)?.id !== lastId && !nearBottom.current) setHasNewMessages(true);
+        const previousItems = previous?.roomKey === roomKey ? previous.items : null;
+        const isFirstLoad = !previousItems;
+        if (isFirstLoad) {
+          setHasOlder(items.length >= 50);
+        }
+        const merged = previousItems ? mergeChronologicalMessages(previousItems, items) : items;
+        const lastId = previousItems?.at(-1)?.id;
+        if (lastId && merged.at(-1)?.id !== lastId && !nearBottom.current) setHasNewMessages(true);
         if (!nearBottom.current && feed.current) {
           const containerTop = feed.current.getBoundingClientRect().top;
           const firstVisible = Array.from(feed.current.querySelectorAll<HTMLElement>("[data-message-id]"))
             .find((element) => element.getBoundingClientRect().bottom > containerTop);
           anchor.current = firstVisible ? { id: firstVisible.dataset.messageId!, top: firstVisible.getBoundingClientRect().top } : null;
         }
-        const snapshot = { groupId, items: bounded };
+        const snapshot = { roomKey, items: merged };
         messageSnapshotRef.current = snapshot;
         setMessageSnapshot(snapshot);
         setMessagesError("");
-      } catch (error) {
+
+        if (roomKind === "direct" && document.visibilityState !== "hidden") {
+          const markToken = `${roomId}:${merged.at(-1)?.id ?? "empty"}`;
+          if (lastMarkedRead.current !== markToken) {
+            lastMarkedRead.current = markToken;
+            void fetch(`/api/direct/${encodeURIComponent(roomId)}/read`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: "{}",
+            }).then((res) => {
+              if (res.ok && !disposed) {
+                setDirectThreads((prev) => prev?.map((t) => t.id === roomId ? { ...t, unread_count: 0 } : t) ?? prev);
+              }
+            }).catch(() => undefined);
+          }
+        }
+      } catch (err) {
         if (disposed || current.signal.aborted || request !== version) return;
-        if (error instanceof CommunityError && (error.status === 403 || error.status === 404)) {
-          setSelectedGroup((group) => group?.id === groupId ? { ...group, joined: false } : group);
-          const snapshot = { groupId, items: null };
+        if (roomKind === "group" && err instanceof CommunityError && (err.status === 403 || err.status === 404)) {
+          setSelectedGroup((group) => group?.id === roomId ? { ...group, joined: false } : group);
+          const snapshot = { roomKey, items: null };
           messageSnapshotRef.current = snapshot;
           setMessageSnapshot(snapshot);
           setActionError("Bạn chưa có quyền đọc tin nhắn của nhóm này. Hãy kiểm tra tư cách thành viên hoặc tải lại danh sách nhóm.");
-        } else setMessagesError(errorText(error));
+        } else {
+          setMessagesError(errorText(err));
+        }
       } finally {
         if (controller === current) controller = null;
       }
@@ -398,12 +791,13 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [activeGroupId, messageRefresh]);
+  }, [activeBasePath, activeRoomId, activeRoomKey, activeRoomKind, messageRefresh]);
 
   useLayoutEffect(() => {
     if (!feed.current || !messages) return;
-    if (nearBottom.current) feed.current.scrollTop = feed.current.scrollHeight;
-    else if (anchor.current) {
+    if (nearBottom.current) {
+      feed.current.scrollTop = feed.current.scrollHeight;
+    } else if (anchor.current) {
       const retained = Array.from(feed.current.querySelectorAll<HTMLElement>("[data-message-id]"))
         .find((element) => element.dataset.messageId === anchor.current?.id);
       if (retained) feed.current.scrollTop += retained.getBoundingClientRect().top - anchor.current.top;
@@ -411,23 +805,71 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
     anchor.current = null;
   }, [messages]);
 
-  function selectGroup(group: StudyGroup) {
-    selectedId.current = group.id;
-    setSelectedGroup(group);
-    setUnavailable(false);
+  function resetComposerTransientState() {
+    setDraft("");
+    setImage(null);
+    setReplyTarget(null);
+    setEditingMessage(null);
+    setMentionState(null);
+    setEmojiOpen(false);
+    setReactionMenu(null);
+    setMessageSearch(null);
+    setHasNewMessages(false);
     setActionError("");
     setMessagesError("");
     setNotice("");
-    setDraft("");
-    setImage(null);
-    setEmojiOpen(false);
-    setReactionMenu(null);
+  }
+
+  function selectGroup(group: StudyGroup) {
+    setSidebarMode("groups");
+    selectedId.current = group.id;
+    setSelectedGroup(group);
+    setUnavailable(false);
     setMemberRoom(null);
-    setMessageSearch(null);
-    setHasNewMessages(false);
+    resetComposerTransientState();
     setMobileRoom(true);
     nearBottom.current = true;
     onSelectGroup?.(group.id);
+  }
+
+  function selectDirectThread(thread: DirectThread) {
+    setSidebarMode("direct");
+    selectedDirectId.current = thread.id;
+    setActiveDirectThread(thread);
+    setMemberRoom(null);
+    resetComposerTransientState();
+    setMobileRoom(true);
+    nearBottom.current = true;
+    onSelectDirectThread?.(thread.id);
+  }
+
+  async function openDirectWithUser(targetUserId: string) {
+    if (openingDirectId || targetUserId === userId) return;
+    const controller = new AbortController();
+    mutationControllers.current.add(controller);
+    setOpeningDirectId(targetUserId);
+    setActionError("");
+    try {
+      const thread: DirectThread = await responseData(await fetch("/api/direct/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ targetUserId }),
+      }));
+      if (!alive.current || controller.signal.aborted) return;
+      setDirectThreads((prev) => {
+        const list = prev ?? [];
+        const rest = list.filter((item) => item.id !== thread.id);
+        return [thread, ...rest];
+      });
+      selectDirectThread(thread);
+      setDirectRefresh((value) => value + 1);
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setActionError(errorText(err));
+    } finally {
+      mutationControllers.current.delete(controller);
+      if (alive.current && !controller.signal.aborted) setOpeningDirectId(null);
+    }
   }
 
   function retryKey(ref: { current: RetryKey | null }, signature: string) {
@@ -457,26 +899,31 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
       if (!alive.current || controller.signal.aborted) return;
       const group = result?.group ?? result;
       if (!group?.id) throw new Error("Nhóm đã được gửi lên máy chủ nhưng chưa nhận được mã nhóm. Hãy tải lại danh sách trước khi tạo tiếp.");
+      setSidebarMode("groups");
       selectedId.current = group.id;
-      setSelectedGroup({ ...group, subject: group.subject ?? createSubject, name: group.name ?? cleanName,
-        description: group.description ?? cleanDescription, joined: true, owned: true, member_count: group.member_count ?? 1 });
+      setSelectedGroup({
+        ...group,
+        subject: group.subject ?? createSubject,
+        name: group.name ?? cleanName,
+        description: group.description ?? cleanDescription,
+        joined: true,
+        owned: true,
+        member_count: group.member_count ?? 1,
+      });
       setSubject("");
       setListRefresh((current) => current + 1);
       setName("");
       setDescription("");
-      setDraft("");
-      setImage(null);
-      setEmojiOpen(false);
+      resetComposerTransientState();
       setCreating(false);
       setMobileRoom(true);
       setUnavailable(false);
-      setActionError("");
       setNotice("Đã tạo nhóm học. Bạn có thể bắt đầu cuộc trao đổi đầu tiên.");
       createKey.current = null;
       nearBottom.current = true;
       onSelectGroup?.(group.id);
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted) setCreateError(errorText(error));
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setCreateError(errorText(err));
     } finally {
       mutationControllers.current.delete(controller);
       if (alive.current && !controller.signal.aborted) setSavingGroup(false);
@@ -496,30 +943,66 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: controller.signal,
       }));
       if (!alive.current || controller.signal.aborted) return;
-      setSelectedGroup((current) => current?.id === group.id ? { ...current, joined: join,
-        member_count: Math.max(0, current.member_count + (current.joined === join ? 0 : join ? 1 : -1)) } : current);
+      setSelectedGroup((current) => current?.id === group.id ? {
+        ...current,
+        joined: join,
+        member_count: Math.max(0, current.member_count + (current.joined === join ? 0 : join ? 1 : -1)),
+      } : current);
       setListRefresh((current) => current + 1);
       if (selectedId.current === group.id) {
         setNotice(join ? "Đã tham gia nhóm. Chào mừng bạn đến với cuộc trao đổi." : "Bạn đã rời nhóm học này.");
         setDraft("");
         setImage(null);
+        setReplyTarget(null);
         setEmojiOpen(false);
         if (!join) {
-          const snapshot = { groupId: group.id, items: null };
+          const snapshot = { roomKey: `group:${group.id}`, items: null };
           messageSnapshotRef.current = snapshot;
           setMessageSnapshot(snapshot);
         }
       }
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted && selectedId.current === group.id) setActionError(errorText(error));
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted && selectedId.current === group.id) setActionError(errorText(err));
     } finally {
       mutationControllers.current.delete(controller);
       if (alive.current && !controller.signal.aborted) setMembershipBusy(null);
     }
   }
 
-  async function reactToMessage(message: GroupMessage, reaction: GroupReaction) {
-    if (selectedId.current !== message.group_id || reactionPending.current) return;
+  async function loadOlderMessages() {
+    if (!activeRoomKey || !activeBasePath || !messages?.length || loadingOlder) return;
+    const oldest = messages[0];
+    const roomKey = activeRoomKey;
+    const controller = new AbortController();
+    mutationControllers.current.add(controller);
+    setLoadingOlder(true);
+    try {
+      const older: ChatMessage[] = await responseData(await fetch(
+        `/api${activeBasePath}/messages?before=${encodeURIComponent(oldest.created_at)}`,
+        { cache: "no-store", signal: controller.signal },
+      ));
+      if (!alive.current || controller.signal.aborted || messageSnapshotRef.current?.roomKey !== roomKey) return;
+      setHasOlder(older.length >= 50);
+      nearBottom.current = false;
+      if (feed.current) {
+        const containerTop = feed.current.getBoundingClientRect().top;
+        const firstVisible = Array.from(feed.current.querySelectorAll<HTMLElement>("[data-message-id]"))
+          .find((element) => element.getBoundingClientRect().bottom > containerTop);
+        anchor.current = firstVisible ? { id: firstVisible.dataset.messageId!, top: firstVisible.getBoundingClientRect().top } : null;
+      }
+      const next = { roomKey, items: mergeChronologicalMessages(older, messageSnapshotRef.current.items ?? []) };
+      messageSnapshotRef.current = next;
+      setMessageSnapshot(next);
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setMessagesError(errorText(err));
+    } finally {
+      mutationControllers.current.delete(controller);
+      if (alive.current && !controller.signal.aborted) setLoadingOlder(false);
+    }
+  }
+
+  async function reactToMessage(message: ChatMessage, reaction: GroupReaction) {
+    if (activeRoomKind !== "group" || !activeGroupId || reactionPending.current || message.deleted_at) return;
     const desired = message.reactions?.some((item) => item.reaction === reaction && item.reacted) ? null : reaction;
     reactionPending.current = true;
     setReacting(true);
@@ -528,29 +1011,183 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
     mutationControllers.current.add(controller);
     try {
       const reactions: GroupReactionSummary[] = await responseData(await fetch(
-        `/api/groups/${message.group_id}/messages/${message.id}/reaction`,
-        { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reaction: desired }), signal: controller.signal },
+        `/api/groups/${encodeURIComponent(activeGroupId)}/messages/${message.id}/reaction`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reaction: desired }),
+          signal: controller.signal,
+        },
       ));
-      if (!alive.current || controller.signal.aborted || selectedId.current !== message.group_id) return;
+      if (!alive.current || controller.signal.aborted || selectedId.current !== activeGroupId) return;
       const current = messageSnapshotRef.current;
-      if (current?.groupId === message.group_id && current.items) {
-        const next = { ...current, items: current.items.map((item) =>
-          item.id === message.id ? { ...item, reactions } : item) };
+      if (current?.roomKey === `group:${activeGroupId}` && current.items) {
+        const next = {
+          ...current,
+          items: current.items.map((item) => item.id === message.id ? { ...item, reactions } : item),
+        };
         messageSnapshotRef.current = next;
         setMessageSnapshot(next);
       }
       setReactionMenu(null);
-      setMessageRefresh((value) => value + 1);
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted && selectedId.current === message.group_id) {
-        setActionError(errorText(error));
-      }
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setActionError(errorText(err));
     } finally {
       mutationControllers.current.delete(controller);
       reactionPending.current = false;
       if (alive.current) setReacting(false);
     }
+  }
+
+  async function togglePin(message: ChatMessage, pinned: boolean) {
+    if (activeRoomKind !== "group" || !activeGroupId || pinBusyId || message.deleted_at) return;
+    const groupId = activeGroupId;
+    const controller = new AbortController();
+    mutationControllers.current.add(controller);
+    setPinBusyId(message.id);
+    setActionError("");
+    try {
+      const nextPins: ChatMessage[] = await responseData(await fetch(
+        `/api/groups/${encodeURIComponent(groupId)}/messages/${message.id}/pin`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pinned }),
+          signal: controller.signal,
+        },
+      ));
+      if (!alive.current || controller.signal.aborted || selectedId.current !== groupId) return;
+      setPinnedMessages(Array.isArray(nextPins) ? nextPins : []);
+      const pinnedLookup = new Map((Array.isArray(nextPins) ? nextPins : []).map((p) => [p.id, p]));
+      const current = messageSnapshotRef.current;
+      if (current?.roomKey === `group:${groupId}` && current.items) {
+        const updated = {
+          ...current,
+          items: current.items.map((item) => {
+            const match = pinnedLookup.get(item.id);
+            return match ? { ...item, pinned_at: match.pinned_at, pinned_by: match.pinned_by, pinned_by_username: match.pinned_by_username }
+              : { ...item, pinned_at: null, pinned_by: null, pinned_by_username: null };
+          }),
+        };
+        messageSnapshotRef.current = updated;
+        setMessageSnapshot(updated);
+      }
+      setNotice(pinned ? "Đã ghim tin nhắn." : "Đã bỏ ghim tin nhắn.");
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setActionError(errorText(err));
+    } finally {
+      mutationControllers.current.delete(controller);
+      if (alive.current && !controller.signal.aborted) setPinBusyId(null);
+    }
+  }
+
+  async function saveEditMessage(event: FormEvent<HTMLFormElement>, target: ChatMessage) {
+    event.preventDefault();
+    if (!editingMessage || editSaving || !activeBasePath || !activeRoomKey) return;
+    const trimmed = editingMessage.content.trim();
+    if (!target.has_image && trimmed.length < 1) {
+      setActionError("Tin nhắn văn bản không thể để trống.");
+      return;
+    }
+    const controller = new AbortController();
+    mutationControllers.current.add(controller);
+    setEditSaving(true);
+    setActionError("");
+    const roomKey = activeRoomKey;
+    try {
+      const updated: ChatMessage = await responseData(await fetch(
+        `/api${activeBasePath}/messages/${target.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({ content: trimmed }),
+        },
+      ));
+      if (!alive.current || controller.signal.aborted) return;
+      const current = messageSnapshotRef.current;
+      if (current?.roomKey === roomKey && current.items) {
+        const next = {
+          ...current,
+          items: current.items.map((item) => item.id === target.id ? { ...item, ...updated } : item),
+        };
+        messageSnapshotRef.current = next;
+        setMessageSnapshot(next);
+      }
+      setPinnedMessages((prev) => prev.map((item) => item.id === target.id ? { ...item, ...updated } : item));
+      setEditingMessage(null);
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setActionError(errorText(err));
+    } finally {
+      mutationControllers.current.delete(controller);
+      if (alive.current && !controller.signal.aborted) setEditSaving(false);
+    }
+  }
+
+  async function revokeMessage(target: ChatMessage) {
+    if (!activeBasePath || !activeRoomKey || target.deleted_at) return;
+    if (!window.confirm("Thu hồi tin nhắn này? Nội dung và ảnh đính kèm sẽ bị xóa.")) return;
+    const controller = new AbortController();
+    mutationControllers.current.add(controller);
+    setActionError("");
+    const roomKey = activeRoomKey;
+    try {
+      const revoked: ChatMessage = await responseData(await fetch(
+        `/api${activeBasePath}/messages/${target.id}`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+        },
+      ));
+      if (!alive.current || controller.signal.aborted) return;
+      const current = messageSnapshotRef.current;
+      if (current?.roomKey === roomKey && current.items) {
+        const next = {
+          ...current,
+          items: current.items.map((item) => {
+            if (item.id === target.id) return { ...item, ...revoked };
+            if (item.reply_to_id === target.id && item.reply_to) {
+              return {
+                ...item,
+                reply_to: {
+                  ...item.reply_to,
+                  content: "",
+                  has_image: false,
+                  sticker_id: null,
+                  deleted_at: revoked.deleted_at ?? new Date().toISOString(),
+                },
+              };
+            }
+            return item;
+          }),
+        };
+        messageSnapshotRef.current = next;
+        setMessageSnapshot(next);
+      }
+      setPinnedMessages((prev) => prev.filter((item) => item.id !== target.id));
+      if (replyTarget?.id === target.id) setReplyTarget(null);
+      if (editingMessage?.id === target.id) setEditingMessage(null);
+      if (activeRoomKind === "direct") setDirectRefresh((value) => value + 1);
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setActionError(errorText(err));
+    } finally {
+      mutationControllers.current.delete(controller);
+    }
+  }
+
+  function jumpToMessage(targetId: string) {
+    if (!feed.current) return;
+    const element = feed.current.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+    if (!element) {
+      setNotice("Tin nhắn gốc nằm ở lịch sử cũ hơn. Hãy nhấn \"Tải tin nhắn cũ hơn\" ở đầu khung chat.");
+      return;
+    }
+    nearBottom.current = false;
+    element.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    setHighlightedId(targetId);
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightedId(null), 1800);
   }
 
   function attachImage(file: File) {
@@ -563,12 +1200,53 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
     setImage(file);
   }
 
+  function updateMentionFromField(value: string, cursor: number) {
+    if (activeRoomKind !== "group") {
+      setMentionState(null);
+      return;
+    }
+    const token = detectMentionToken(value, cursor);
+    setMentionState(token);
+    setMentionIndex(0);
+  }
+
+  function pickMention(member: GroupMember) {
+    if (!mentionState) return;
+    const field = composer.current;
+    const cursor = field?.selectionStart ?? draft.length;
+    const result = insertMentionToken(draft, mentionState.start, cursor, member.username);
+    if (result.text.length > 2000) return;
+    setDraft(result.text);
+    setMentionState(null);
+    requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(result.cursor, result.cursor);
+    });
+  }
+
+  function insertQuickMath() {
+    const field = composer.current;
+    const start = field?.selectionStart ?? draft.length;
+    const end = field?.selectionEnd ?? start;
+    const next = insertMathTemplate(draft, start, end);
+    if (next.text.length > 2000) return;
+    setDraft(next.text);
+    requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(next.selectionStart, next.selectionEnd);
+    });
+  }
+
   async function sendMessage(sticker?: StickerId) {
-    if (!selectedGroup?.joined || sending) return;
-    const groupId = selectedGroup.id;
+    if (!activeRoomKey || !activeBasePath || sending) return;
+    const roomKey = activeRoomKey;
+    const roomKind = activeRoomKind;
+    const basePath = activeBasePath;
     const originalDraft = draft;
     const content = sticker ? "" : draft.trim();
     if (!sticker && ((!content && !image) || content.length > 2000)) return;
+    const currentReplyId = replyTarget?.id ?? null;
+
     const controller = new AbortController();
     mutationControllers.current.add(controller);
     setSending(true);
@@ -582,32 +1260,46 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
         for (const byte of bytes) binary += String.fromCharCode(byte);
         attachment = { image: btoa(binary), mime: image.type };
       }
-      if (controller.signal.aborted || selectedId.current !== groupId) return;
+      if (controller.signal.aborted || messageSnapshotRef.current?.roomKey !== roomKey) return;
       const endpoint = sticker ? "stickers" : attachment ? "images" : "messages";
-      const payload = sticker ? { sticker } : { content, ...attachment };
-      await responseData(await fetch(`/api/groups/${encodeURIComponent(groupId)}/${endpoint}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ ...payload, key: retryKey(messageKey, JSON.stringify([groupId, payload])) }),
+      const payload = {
+        ...(sticker ? { sticker } : { content, ...attachment }),
+        ...(currentReplyId ? { replyToId: currentReplyId } : {}),
+      };
+      const created: ChatMessage = await responseData(await fetch(`/api${basePath}/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ ...payload, key: retryKey(messageKey, JSON.stringify([roomKey, payload])) }),
       }));
       if (!alive.current || controller.signal.aborted) return;
-      if (selectedId.current === groupId) {
+      if (messageSnapshotRef.current?.roomKey === roomKey || activeRoomKey === roomKey) {
         if (!sticker) {
           setDraft((current) => current === originalDraft ? "" : current);
           setImage(null);
         }
+        setReplyTarget(null);
+        setMentionState(null);
         setEmojiOpen(false);
         nearBottom.current = true;
         setHasNewMessages(false);
+        const snap = messageSnapshotRef.current;
+        if (snap?.roomKey === roomKey && snap.items && created?.id) {
+          const next = { roomKey, items: mergeChronologicalMessages(snap.items, [created]) };
+          messageSnapshotRef.current = next;
+          setMessageSnapshot(next);
+        }
         setMessageRefresh((current) => current + 1);
+        if (roomKind === "direct") setDirectRefresh((current) => current + 1);
         composer.current?.focus({ preventScroll: true });
       }
       messageKey.current = null;
-    } catch (error) {
-      if (!alive.current || controller.signal.aborted || selectedId.current !== groupId) return;
-      setActionError(errorText(error));
-      if (error instanceof CommunityError && (error.status === 403 || error.status === 404)) {
-        setSelectedGroup((current) => current?.id === groupId ? { ...current, joined: false } : current);
-        const snapshot = { groupId, items: null };
+    } catch (err) {
+      if (!alive.current || controller.signal.aborted || activeRoomKey !== roomKey) return;
+      setActionError(errorText(err));
+      if (roomKind === "group" && err instanceof CommunityError && (err.status === 403 || err.status === 404)) {
+        setSelectedGroup((current) => current?.id === activeRoomId ? { ...current, joined: false } : current);
+        const snapshot = { roomKey, items: null };
         messageSnapshotRef.current = snapshot;
         setMessageSnapshot(snapshot);
       }
@@ -619,272 +1311,1136 @@ export function StudyGroups({ initialGroupId, onSelectGroup, userId, username }:
 
   return (
     <section className={styles.groups} data-mobile-room={mobileRoom} aria-label="Cộng đồng học tập">
-      <aside className={styles.library} aria-label="Danh sách nhóm học">
+      <aside className={styles.library} aria-label={sidebarMode === "groups" ? "Danh sách nhóm học" : "Danh sách nhắn riêng"}>
         <header className={styles.libraryHeading}>
-          <div className={styles.groupBrand}><PixelNavigationIcon name="groups" className={styles.pixel} /><h2>Nhóm học</h2></div>
-          <button type="button" className={styles.createToggle} aria-expanded={creating} aria-controls={`${formId}-create`}
-            onClick={() => { setCreating((current) => !current); setCreateError(""); }}>
-            <PixelNavigationIcon name="new" className={styles.pixel} /> Tạo nhóm
-          </button>
-        </header>
-        <div className={styles.libraryScroll}>
-          {!selectedGroup && notice && <p className={styles.listNotice} role="status">{notice}</p>}
-          {creating && <form id={`${formId}-create`} className={styles.createForm} onSubmit={createGroup}>
-            <h3>Một góc học tập mới</h3>
-            <p>Cùng ôn bài và trao đổi với bạn học theo môn.</p>
-            <label htmlFor={`${formId}-name`}>Tên nhóm</label>
-            <input id={`${formId}-name`} value={name} onChange={(event) => setName(event.target.value)} required minLength={3} maxLength={80}
-              placeholder="Ví dụ: Cùng chinh phục Giải tích" disabled={savingGroup} autoComplete="off" />
-            <label htmlFor={`${formId}-subject`}>Môn học</label>
-            <SelectField id={`${formId}-subject`} label="Môn học của nhóm mới" value={createSubject} options={subjectOptions}
-              onChange={(value) => setCreateSubject(value as Subject)} disabled={savingGroup} />
-            <label htmlFor={`${formId}-description`}>Giới thiệu <span>(không bắt buộc)</span></label>
-            <textarea id={`${formId}-description`} rows={3} value={description} onChange={(event) => setDescription(event.target.value)}
-              maxLength={500} placeholder="Nhóm của bạn sẽ cùng học điều gì?" disabled={savingGroup} />
-            <span className={styles.fieldHint}>{description.length}/500 ký tự</span>
-            {createError && <p role="alert" className={styles.formError}>{createError}</p>}
-            <div className={styles.formActions}><button type="button" disabled={savingGroup} className={styles.secondaryButton} onClick={() => setCreating(false)}>Để sau</button>
-              <button type="submit" className={styles.primaryButton} disabled={savingGroup || name.trim().length < 3}>{savingGroup ? "Đang tạo..." : "Tạo nhóm học"}</button></div>
-          </form>}
-          <div className={styles.filter}>
-            <label className={styles.groupSearch}>
-              <PixelNavigationIcon name="search" className={styles.pixel} />
-              <span className="sr-only">Tìm nhóm theo tên hoặc giới thiệu</span>
-              <input type="search" placeholder="Tìm nhóm học…" value={groupQuery} onChange={(event) => setGroupQuery(event.target.value)} />
-            </label>
-            <SelectField label="Lọc nhóm theo môn học" value={subject} options={filterOptions} onChange={setSubject} />
-            <label className={styles.joinedFilter}>
-              <input type="checkbox" checked={joinedOnly} onChange={(event) => setJoinedOnly(event.target.checked)} />
-              Chỉ nhóm đã tham gia
-            </label>
-            <div className={styles.listHeading}><span>{subject ? subjects[subject as Subject] : "Khám phá nhóm học"}</span>
-              <button type="button" disabled={groupsLoading} onClick={() => setListRefresh((current) => current + 1)}>{groupsLoading ? "Đang tải..." : "Làm mới"}</button></div>
+          <div className={styles.groupBrand}>
+            <PixelNavigationIcon name="groups" className={styles.pixel} />
+            <h2>{sidebarMode === "groups" ? "Nhóm học" : "Nhắn riêng"}</h2>
           </div>
-          {groupsError && <div role="alert" className={styles.listError}><p>{groupsError}</p><button type="button" onClick={() => setListRefresh((current) => current + 1)}>Thử lại</button></div>}
-          {groups === null && !groupsError && <p role="status" className={styles.listEmpty}>Đang tìm các nhóm học...</p>}
-          {groups?.length === 0 && <div className={styles.listEmpty}><strong>Chưa có nhóm cho môn học này</strong><p>Hãy tạo nhóm đầu tiên và bắt đầu trao đổi cùng bạn học.</p></div>}
-          {Boolean(groups?.length) && visibleGroups?.length === 0 && <p role="status" className={styles.listEmpty}>Không tìm thấy nhóm phù hợp.</p>}
-          {visibleGroups && visibleGroups.length > 0 && <ul className={styles.groupList}>
-            {visibleGroups.map((group) => <li key={group.id}><button type="button" className={styles.groupCard} aria-pressed={selectedGroup?.id === group.id}
-              onClick={() => selectGroup(group)}>
-              <span className={styles.groupCardTop}><span className={styles.subjectTag}>{subjects[group.subject] ?? group.subject}</span>{group.joined && <span className={styles.joinedTag}>{group.owned ? "Chủ nhóm" : "Đã tham gia"}</span>}</span>
-              <strong>{group.name}</strong>
-              {group.description && <p>{group.description}</p>}
-              <span className={styles.groupCardBottom}>{group.member_count} thành viên<span>{selectedGroup?.id === group.id ? "Đang xem" : "Xem nhóm"}</span></span>
-            </button></li>)}
-          </ul>}
+          {sidebarMode === "groups" && (
+            <button
+              type="button"
+              className={styles.createToggle}
+              aria-expanded={creating}
+              aria-controls={`${formId}-create`}
+              onClick={() => { setCreating((current) => !current); setCreateError(""); }}
+            >
+              <PixelNavigationIcon name="new" className={styles.pixel} /> Tạo nhóm
+            </button>
+          )}
+        </header>
+        <div className={styles.modeSwitch} role="tablist" aria-label="Khu vực cộng đồng">
+          <button
+            type="button"
+            role="tab"
+            className={styles.modeTab}
+            aria-selected={sidebarMode === "groups"}
+            onClick={() => {
+              setSidebarMode("groups");
+              setActionError("");
+            }}
+          >
+            Nhóm học
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={styles.modeTab}
+            aria-selected={sidebarMode === "direct"}
+            onClick={() => {
+              setSidebarMode("direct");
+              setActionError("");
+              setDirectRefresh((value) => value + 1);
+            }}
+          >
+            Nhắn riêng
+            {totalDmUnread > 0 && (
+              <span className={styles.unreadBadge} aria-label={`${totalDmUnread} tin nhắn riêng chưa đọc`}>
+                {totalDmUnread > 99 ? "99+" : totalDmUnread}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className={styles.libraryScroll}>
+          {!activeRoomKey && notice && <p className={styles.listNotice} role="status">{notice}</p>}
+
+          {sidebarMode === "groups" ? (
+            <>
+              {creating && (
+                <form id={`${formId}-create`} className={styles.createForm} onSubmit={createGroup}>
+                  <h3>Một góc học tập mới</h3>
+                  <p>Cùng ôn bài và trao đổi với bạn học theo môn.</p>
+                  <label htmlFor={`${formId}-name`}>Tên nhóm</label>
+                  <input
+                    id={`${formId}-name`}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    required
+                    minLength={3}
+                    maxLength={80}
+                    placeholder="Ví dụ: Cùng chinh phục Giải tích"
+                    disabled={savingGroup}
+                    autoComplete="off"
+                  />
+                  <label htmlFor={`${formId}-subject`}>Môn học</label>
+                  <SelectField
+                    id={`${formId}-subject`}
+                    label="Môn học của nhóm mới"
+                    value={createSubject}
+                    options={subjectOptions}
+                    onChange={(value) => setCreateSubject(value as Subject)}
+                    disabled={savingGroup}
+                  />
+                  <label htmlFor={`${formId}-description`}>Giới thiệu <span>(không bắt buộc)</span></label>
+                  <textarea
+                    id={`${formId}-description`}
+                    rows={3}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    maxLength={500}
+                    placeholder="Nhóm của bạn sẽ cùng học điều gì?"
+                    disabled={savingGroup}
+                  />
+                  <span className={styles.fieldHint}>{description.length}/500 ký tự</span>
+                  {createError && <p role="alert" className={styles.formError}>{createError}</p>}
+                  <div className={styles.formActions}>
+                    <button type="button" disabled={savingGroup} className={styles.secondaryButton} onClick={() => setCreating(false)}>
+                      Để sau
+                    </button>
+                    <button type="submit" className={styles.primaryButton} disabled={savingGroup || name.trim().length < 3}>
+                      {savingGroup ? "Đang tạo..." : "Tạo nhóm học"}
+                    </button>
+                  </div>
+                </form>
+              )}
+              <div className={styles.filter}>
+                <label className={styles.groupSearch}>
+                  <PixelNavigationIcon name="search" className={styles.pixel} />
+                  <span className="sr-only">Tìm nhóm theo tên hoặc giới thiệu</span>
+                  <input type="search" placeholder="Tìm nhóm học…" value={groupQuery} onChange={(event) => setGroupQuery(event.target.value)} />
+                </label>
+                <SelectField label="Lọc nhóm theo môn học" value={subject} options={filterOptions} onChange={setSubject} />
+                <label className={styles.joinedFilter}>
+                  <input type="checkbox" checked={joinedOnly} onChange={(event) => setJoinedOnly(event.target.checked)} />
+                  Chỉ nhóm đã tham gia
+                </label>
+                <div className={styles.listHeading}>
+                  <span>{subject ? subjects[subject as Subject] : "Khám phá nhóm học"}</span>
+                  <button type="button" disabled={groupsLoading} onClick={() => setListRefresh((current) => current + 1)}>
+                    {groupsLoading ? "Đang tải..." : "Làm mới"}
+                  </button>
+                </div>
+              </div>
+              {groupsError && (
+                <div role="alert" className={styles.listError}>
+                  <p>{groupsError}</p>
+                  <button type="button" onClick={() => setListRefresh((current) => current + 1)}>Thử lại</button>
+                </div>
+              )}
+              {groups === null && !groupsError && <p role="status" className={styles.listEmpty}>Đang tìm các nhóm học...</p>}
+              {groups?.length === 0 && (
+                <div className={styles.listEmpty}>
+                  <strong>Chưa có nhóm cho môn học này</strong>
+                  <p>Hãy tạo nhóm đầu tiên và bắt đầu trao đổi cùng bạn học.</p>
+                </div>
+              )}
+              {Boolean(groups?.length) && visibleGroups?.length === 0 && (
+                <p role="status" className={styles.listEmpty}>Không tìm thấy nhóm phù hợp.</p>
+              )}
+              {visibleGroups && visibleGroups.length > 0 && (
+                <ul className={styles.groupList}>
+                  {visibleGroups.map((group) => (
+                    <li key={group.id}>
+                      <button
+                        type="button"
+                        className={styles.groupCard}
+                        aria-pressed={selectedGroup?.id === group.id}
+                        onClick={() => selectGroup(group)}
+                      >
+                        <span className={styles.groupCardTop}>
+                          <span className={styles.subjectTag}>{subjects[group.subject] ?? group.subject}</span>
+                          {group.joined && <span className={styles.joinedTag}>{group.owned ? "Chủ nhóm" : "Đã tham gia"}</span>}
+                        </span>
+                        <strong>{group.name}</strong>
+                        {group.description && <p>{group.description}</p>}
+                        <span className={styles.groupCardBottom}>
+                          {group.member_count} thành viên
+                          <span>{selectedGroup?.id === group.id ? "Đang xem" : "Xem nhóm"}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <div className={styles.dmSidebar}>
+              <label className={styles.groupSearch}>
+                <PixelNavigationIcon name="search" className={styles.pixel} />
+                <span className="sr-only">Tìm bạn học theo username</span>
+                <input
+                  type="search"
+                  placeholder="Tìm bạn học theo username…"
+                  value={learnerQuery}
+                  onChange={(event) => setLearnerQuery(event.target.value)}
+                />
+              </label>
+
+              {directThreadsError && (
+                <div role="alert" className={styles.listError}>
+                  <p>{directThreadsError}</p>
+                  <button type="button" onClick={() => setDirectRefresh((value) => value + 1)}>Thử lại</button>
+                </div>
+              )}
+
+              {directThreads && directThreads.length > 0 && (
+                <>
+                  <div className={styles.listHeading}>
+                    <span>Hội thoại gần đây</span>
+                    <button type="button" onClick={() => setDirectRefresh((value) => value + 1)}>Làm mới</button>
+                  </div>
+                  <ul className={styles.dmList}>
+                    {directThreads.map((thread) => (
+                      <li key={thread.id}>
+                        <button
+                          type="button"
+                          className={styles.dmCard}
+                          aria-pressed={activeDirectThread?.id === thread.id}
+                          onClick={() => selectDirectThread(thread)}
+                        >
+                          <PixelAvatar className={styles.memberAvatar} avatar={thread.peer.avatar_id} username={thread.peer.username} />
+                          <span className={styles.dmCardBody}>
+                            <span className={styles.dmCardTop}>
+                              <strong>{thread.peer.username}</strong>
+                              <time dateTime={thread.last_message_at}>{messageTime(thread.last_message_at)}</time>
+                            </span>
+                            <span className={styles.dmCardBottom}>
+                              <span className={styles.dmPreview}>{thread.last_message_preview || "Bắt đầu cuộc trò chuyện"}</span>
+                              {thread.unread_count > 0 && (
+                                <span className={styles.unreadBadge}>{thread.unread_count > 99 ? "99+" : thread.unread_count}</span>
+                              )}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              <div className={styles.listHeading}>
+                <span>{learnerQuery.trim() ? "Kết quả tìm bạn học" : "Bắt đầu trò chuyện mới"}</span>
+              </div>
+              {learnersLoading && learnerResults.length === 0 ? (
+                <p role="status" className={styles.listEmpty}>Đang tìm bạn học…</p>
+              ) : learnerResults.length === 0 ? (
+                <p role="status" className={styles.listEmpty}>Chưa tìm thấy bạn học phù hợp.</p>
+              ) : (
+                <ul className={styles.dmList}>
+                  {learnerResults.map((learner) => (
+                    <li key={learner.id}>
+                      <button
+                        type="button"
+                        className={styles.dmCard}
+                        disabled={openingDirectId !== null}
+                        onClick={() => void openDirectWithUser(learner.id)}
+                      >
+                        <PixelAvatar className={styles.memberAvatar} avatar={learner.avatar_id} username={learner.username} />
+                        <span className={styles.dmCardBody}>
+                          <span className={styles.dmCardTop}>
+                            <strong>{learner.username}</strong>
+                            <span className={styles.joinedTag}>{openingDirectId === learner.id ? "Đang mở…" : "Nhắn tin"}</span>
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       </aside>
+
       <section className={styles.room} aria-labelledby={roomTitleId}>
-        {selectedGroup ? <>
-          <header className={styles.roomHeading}>
-            <button type="button" className={styles.backButton} aria-label="Danh sách nhóm" onClick={() => setMobileRoom(false)}>Về nhóm</button>
-            <div className={styles.roomIdentity}>
-              <h2 id={roomTitleId}>{selectedGroup.name}</h2>
-              <p>{subjects[selectedGroup.subject] ?? selectedGroup.subject} · {selectedGroup.member_count} thành viên{selectedGroup.owned ? " · Chủ nhóm" : ""}</p>
-            </div>
-            {selectedGroup.joined && <div className={styles.roomActions}>
-              <button ref={messageSearchButton} type="button" className={`${styles.leaveButton} ${styles.searchToggle}`}
-                aria-expanded={showMessageSearch} aria-controls={showMessageSearch ? messageSearchId : undefined}
-                aria-label="Tìm tin nhắn" title="Tìm tin nhắn"
-                onClick={() => {
-                  setMemberRoom(null);
-                  setMessageSearch(showMessageSearch ? null : { room: selectedGroup.id, query: "" });
-                }}>
-                <PixelNavigationIcon name="search" className={styles.pixel} />
+        {activeRoomKind === "direct" && activeDirectThread ? (
+          <>
+            <header className={styles.roomHeading}>
+              <button type="button" className={styles.backButton} aria-label="Danh sách nhắn riêng" onClick={() => setMobileRoom(false)}>
+                Hội thoại
               </button>
-              <button type="button" className={styles.leaveButton} aria-expanded={showMembers}
-                onClick={() => { setMessageSearch(null); setMemberRoom(showMembers ? null : selectedGroup.id); }}>
-                <PixelNavigationIcon name="groups" className={styles.pixel} /> Thành viên
-              </button>
-              {!selectedGroup.owned && <button type="button" className={styles.leaveButton} disabled={membershipBusy !== null}
-                onClick={() => void changeMembership(false)}>{membershipBusy === selectedGroup.id ? "Đang lưu..." : "Rời nhóm"}</button>}
-            </div>}
-          </header>
-          {!selectedGroup.joined && selectedGroup.description && <p className={styles.roomDescription}>{selectedGroup.description}</p>}
-          {notice && <p role="status" className={styles.notice}>{notice}</p>}
-          {actionError && <div className={styles.actionError} role="alert"><p>{actionError}</p><button type="button" onClick={() => setListRefresh((current) => current + 1)}>Tải lại nhóm</button></div>}
-          {selectedGroup.joined ? <>
-            {showMembers && <GroupMembers key={selectedGroup.id} group={selectedGroup} onSaved={(updated, feedback) => {
-              setSelectedGroup((current) => current?.id === updated.id ? { ...current, ...updated } : current);
-              setListRefresh((value) => value + 1);
-              setNotice(feedback);
-            }} onDeleted={() => {
-              const deletedId = selectedGroup.id;
-              if (selectedId.current !== deletedId) return;
-              selectedId.current = null;
-              setSelectedGroup(null);
-              setGroupSnapshot((current) => current && { ...current, items: current.items.filter((item) => item.id !== deletedId) });
-              setMemberRoom(null);
-              setDraft("");
-              setImage(null);
-              setEmojiOpen(false);
-              setReactionMenu(null);
-              setMobileRoom(false);
-              setListRefresh((value) => value + 1);
-              setNotice("Đã xóa nhóm học.");
-              setActionError("");
-              onSelectGroup?.(null);
-            }} />}
-            {showMessageSearch && <label id={messageSearchId} className={`${styles.groupSearch} ${styles.messageSearch}`}>
-              <PixelNavigationIcon name="search" className={styles.pixel} />
-              <span className="sr-only">Tìm trong 50 tin nhắn gần nhất</span>
-              <input type="search" autoFocus placeholder="Tìm trong 50 tin nhắn gần nhất…" value={messageQuery}
-                onChange={(event) => setMessageSearch({ room: selectedGroup.id, query: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
-                  setMessageSearch(null);
-                  messageSearchButton.current?.focus();
-                }} />
-            </label>}
-            <div className={styles.feedWrapper}>
-              <div ref={feed} className={styles.feed} role="log" aria-label="Tin nhắn trong nhóm" aria-live="off"
-                onScroll={() => { const element = feed.current; if (!element) return; nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90; if (nearBottom.current) setHasNewMessages(false); }}>
-                {messagesError && <div className={styles.messageError} role="alert"><p>{messagesError}</p><button type="button" onClick={() => setMessageRefresh((current) => current + 1)}>Tải lại tin nhắn</button></div>}
-                {messages === null && !messagesError && <p role="status" className={styles.loadingMessages}>Đang tải cuộc trao đổi...</p>}
-                {messages?.length === 0 && <div className={styles.conversationEmpty}><span aria-hidden="true" className={styles.emptyMonogram}>NH</span><h3>Cuộc trao đổi bắt đầu từ bạn</h3><p>Chia sẻ một câu hỏi, một cách giải hay hoặc mục tiêu ôn tập hôm nay với cả nhóm.</p></div>}
-                {messageTerm && Boolean(messages?.length) && visibleMessages?.length === 0 &&
-                  <p role="status" className={styles.loadingMessages}>Không tìm thấy tin nhắn phù hợp.</p>}
-                {visibleMessages && visibleMessages.length > 0 && <>
-                  {(messages?.length ?? 0) >= 50 && <p className={styles.historyNote}>50 tin nhắn gần nhất trong nhóm</p>}
-                  <ol className={styles.messageList}>
-                    {visibleMessages.map((message) => <li key={message.id} data-message-id={message.id}
-                      data-own={message.user_id === userId} className={styles.message}>
-                      <PixelAvatar className={styles.memberAvatar} avatar={message.avatar_id} username={message.username || "Bạn học"} />
-                      <div className={styles.messageMain}><div className={styles.messageMeta}>
-                        <strong>{message.user_id === userId ? "Bạn" : message.username || "Bạn học"}</strong>
-                        <time dateTime={message.created_at} title={messageTime(message.created_at, true)}>{messageTime(message.created_at)}</time>
-                      </div>
-                        {message.sticker_id && stickerIds.includes(message.sticker_id) ? (
-                          <Image className={styles.stickerMessage} src={`/stickers/${message.sticker_id}.webp`}
-                            width={128} height={128} alt={stickerLabels[message.sticker_id]} unoptimized />
-                        ) : <div className={styles.bubble}>
-                          {message.has_image && (
-                            // The session-protected endpoint streams the original attachment.
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img className={styles.groupImage} src={`/api/groups/${message.group_id}/images/${message.id}`}
-                              alt="Ảnh đính kèm trong nhóm" loading="lazy" />
-                          )}
-                          {message.content && <Markdown content={message.content} />}
-                        </div>}
-                        <div className={styles.reactionBar}>
-                          {message.reactions?.map((item) => (
-                            <button type="button" className={styles.reactionChip} key={item.reaction}
-                              disabled={reacting} aria-pressed={item.reacted}
-                              aria-label={`${groupReactionOptions[item.reaction].label}: ${item.count}`}
-                              onClick={() => void reactToMessage(message, item.reaction)}>
-                              {String.fromCodePoint(groupReactionOptions[item.reaction].code)} <span>{item.count}</span>
-                            </button>
-                          ))}
-                          <button type="button" className={styles.reactionChip} aria-label="Thả cảm xúc"
-                            title="Thả cảm xúc" disabled={reacting} aria-expanded={reactionMenu === message.id}
-                            onClick={() => setReactionMenu((current) => current === message.id ? null : message.id)}>
-                            <SidebarIcon name="smile" />
-                          </button>
-                        </div>
-                        {reactionMenu === message.id && (
-                          <div className={styles.reactionPicker} role="group" aria-label="Cảm xúc cho tin nhắn"
-                            onKeyDown={(event) => { if (event.key === "Escape") setReactionMenu(null); }}>
-                            {(Object.keys(groupReactionOptions) as GroupReaction[]).map((reaction) => {
-                              const option = groupReactionOptions[reaction];
-                              return <button type="button" className={styles.reactionChip} key={reaction}
-                                title={option.label} aria-label={option.label} disabled={reacting}
-                                aria-pressed={message.reactions?.some((item) => item.reaction === reaction && item.reacted) ?? false}
-                                onClick={() => void reactToMessage(message, reaction)}>{String.fromCodePoint(option.code)}</button>;
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </li>)}
-                  </ol>
-                </>}
+              <PixelAvatar className={styles.memberAvatar} avatar={activeDirectThread.peer.avatar_id} username={activeDirectThread.peer.username} />
+              <div className={styles.roomIdentity}>
+                <h2 id={roomTitleId}>{activeDirectThread.peer.username}</h2>
+                <p>Nhắn riêng 1-1 · Riêng tư giữa hai bạn</p>
               </div>
-              {!messageTerm && hasNewMessages && <button type="button" className={styles.jumpButton} onClick={() => { nearBottom.current = true; setHasNewMessages(false); if (feed.current) feed.current.scrollTop = feed.current.scrollHeight; }}>Có tin nhắn mới · Xem mới nhất</button>}
+              <div className={styles.roomActions}>
+                <button
+                  ref={messageSearchButton}
+                  type="button"
+                  className={`${styles.leaveButton} ${styles.searchToggle}`}
+                  aria-expanded={showMessageSearch}
+                  aria-controls={showMessageSearch ? messageSearchId : undefined}
+                  aria-label="Tìm tin nhắn"
+                  title="Tìm tin nhắn"
+                  onClick={() => setMessageSearch(showMessageSearch ? null : { room: activeRoomKey!, query: "" })}
+                >
+                  <PixelNavigationIcon name="search" className={styles.pixel} />
+                </button>
+              </div>
+            </header>
+          </>
+        ) : sidebarMode === "groups" && selectedGroup ? (
+          <>
+            <header className={styles.roomHeading}>
+              <button type="button" className={styles.backButton} aria-label="Danh sách nhóm" onClick={() => setMobileRoom(false)}>
+                Về nhóm
+              </button>
+              <div className={styles.roomIdentity}>
+                <h2 id={roomTitleId}>{selectedGroup.name}</h2>
+                <p>
+                  {subjects[selectedGroup.subject] ?? selectedGroup.subject} · {selectedGroup.member_count} thành viên
+                  {selectedGroup.owned ? " · Chủ nhóm" : ""}
+                </p>
+              </div>
+              {selectedGroup.joined && (
+                <div className={styles.roomActions}>
+                  <button
+                    ref={messageSearchButton}
+                    type="button"
+                    className={`${styles.leaveButton} ${styles.searchToggle}`}
+                    aria-expanded={showMessageSearch}
+                    aria-controls={showMessageSearch ? messageSearchId : undefined}
+                    aria-label="Tìm tin nhắn"
+                    title="Tìm tin nhắn"
+                    onClick={() => {
+                      setMemberRoom(null);
+                      setMessageSearch(showMessageSearch ? null : { room: activeRoomKey!, query: "" });
+                    }}
+                  >
+                    <PixelNavigationIcon name="search" className={styles.pixel} />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.leaveButton}
+                    aria-expanded={showMembers}
+                    onClick={() => {
+                      setMessageSearch(null);
+                      setMemberRoom(showMembers ? null : selectedGroup.id);
+                    }}
+                  >
+                    <PixelNavigationIcon name="groups" className={styles.pixel} /> Thành viên
+                  </button>
+                  {!selectedGroup.owned && (
+                    <button
+                      type="button"
+                      className={styles.leaveButton}
+                      disabled={membershipBusy !== null}
+                      onClick={() => void changeMembership(false)}
+                    >
+                      {membershipBusy === selectedGroup.id ? "Đang lưu..." : "Rời nhóm"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </header>
+            {!selectedGroup.joined && selectedGroup.description && (
+              <p className={styles.roomDescription}>{selectedGroup.description}</p>
+            )}
+          </>
+        ) : null}
+
+        {activeRoomKey ? (
+          <>
+            {notice && <p role="status" className={styles.notice}>{notice}</p>}
+            {actionError && (
+              <div className={styles.actionError} role="alert">
+                <p>{actionError}</p>
+                <button type="button" onClick={() => setActionError("")}>Đóng</button>
+              </div>
+            )}
+
+            {activeRoomKind === "group" && selectedGroup && showMembers && (
+              <GroupMembers
+                key={selectedGroup.id}
+                group={selectedGroup}
+                userId={userId}
+                initialRoster={rosterCache[selectedGroup.id] ?? null}
+                onRosterLoaded={(roster) => setRosterCache((previous) => ({ ...previous, [selectedGroup.id]: roster }))}
+                onOpenDirect={(targetId) => void openDirectWithUser(targetId)}
+                onSaved={(updated, feedback) => {
+                  setSelectedGroup((current) => current?.id === updated.id ? { ...current, ...updated } : current);
+                  setListRefresh((value) => value + 1);
+                  setNotice(feedback);
+                }}
+                onDeleted={() => {
+                  const deletedId = selectedGroup.id;
+                  if (selectedId.current !== deletedId) return;
+                  selectedId.current = null;
+                  setSelectedGroup(null);
+                  setGroupSnapshot((current) => current && { ...current, items: current.items.filter((item) => item.id !== deletedId) });
+                  setMemberRoom(null);
+                  resetComposerTransientState();
+                  setMobileRoom(false);
+                  setListRefresh((value) => value + 1);
+                  setNotice("Đã xóa nhóm học.");
+                  onSelectGroup?.(null);
+                }}
+              />
+            )}
+
+            {activeRoomKind === "group" && pinnedMessages.length > 0 && (
+              <section className={styles.pinnedBar} aria-label="Tin nhắn đã ghim">
+                <div className={styles.pinnedMain}>
+                  <span className={styles.pinnedBadge}>Ghim ({pinnedMessages.length}/5)</span>
+                  <button
+                    type="button"
+                    className={styles.pinnedPreview}
+                    onClick={() => jumpToMessage(pinnedMessages[0].id)}
+                  >
+                    <strong>{pinnedMessages[0].username || "Bạn học"}:</strong> {snippetForMessage(pinnedMessages[0])}
+                  </button>
+                  <div className={styles.pinnedControls}>
+                    {pinnedMessages.length > 1 && (
+                      <button
+                        type="button"
+                        className={styles.pinnedAction}
+                        aria-expanded={pinsExpanded}
+                        onClick={() => setPinsExpanded((open) => !open)}
+                      >
+                        {pinsExpanded ? "Thu gọn" : `Xem ${pinnedMessages.length}`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.pinnedAction}
+                      disabled={pinBusyId !== null}
+                      onClick={() => void togglePin(pinnedMessages[0], false)}
+                    >
+                      Bỏ ghim
+                    </button>
+                  </div>
+                </div>
+                {pinsExpanded && (
+                  <ul className={styles.pinnedList}>
+                    {pinnedMessages.map((item) => (
+                      <li key={item.id} className={styles.pinnedItem}>
+                        <button type="button" className={styles.pinnedJumpButton} onClick={() => jumpToMessage(item.id)}>
+                          <span className={styles.pinnedItemMeta}>
+                            <strong>{item.username || "Bạn học"}</strong> · {messageTime(item.created_at, true)}
+                          </span>
+                          <span>{snippetForMessage(item)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.pinnedAction}
+                          disabled={pinBusyId !== null}
+                          onClick={() => void togglePin(item, false)}
+                        >
+                          Bỏ ghim
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {showMessageSearch && (
+              <label id={messageSearchId} className={`${styles.groupSearch} ${styles.messageSearch}`}>
+                <PixelNavigationIcon name="search" className={styles.pixel} />
+                <span className="sr-only">Tìm trong các tin nhắn đã tải</span>
+                <input
+                  type="search"
+                  autoFocus
+                  placeholder="Tìm tin nhắn đã tải…"
+                  value={messageQuery}
+                  onChange={(event) => setMessageSearch({ room: activeRoomKey, query: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    setMessageSearch(null);
+                    messageSearchButton.current?.focus();
+                  }}
+                />
+              </label>
+            )}
+
+            <div className={styles.feedWrapper}>
+              <div
+                ref={feed}
+                className={styles.feed}
+                role="log"
+                aria-label={activeRoomKind === "direct" ? "Tin nhắn riêng" : "Tin nhắn trong nhóm"}
+                aria-live="off"
+                onScroll={() => {
+                  const element = feed.current;
+                  if (!element) return;
+                  nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90;
+                  if (nearBottom.current) setHasNewMessages(false);
+                }}
+              >
+                {messagesError && (
+                  <div className={styles.messageError} role="alert">
+                    <p>{messagesError}</p>
+                    <button type="button" onClick={() => setMessageRefresh((current) => current + 1)}>Tải lại tin nhắn</button>
+                  </div>
+                )}
+                {messages === null && !messagesError && <p role="status" className={styles.loadingMessages}>Đang tải cuộc trao đổi...</p>}
+                {messages?.length === 0 && (
+                  <div className={styles.conversationEmpty}>
+                    <span aria-hidden="true" className={styles.emptyMonogram}>{activeRoomKind === "direct" ? "NR" : "NH"}</span>
+                    <h3>Cuộc trao đổi bắt đầu từ bạn</h3>
+                    <p>
+                      {activeRoomKind === "direct"
+                        ? "Gửi câu hỏi, ảnh bài tập hoặc lời nhắn tới bạn học của bạn."
+                        : "Chia sẻ một câu hỏi, một cách giải hay hoặc mục tiêu ôn tập hôm nay với cả nhóm."}
+                    </p>
+                  </div>
+                )}
+                {messageTerm && Boolean(messages?.length) && visibleMessages?.length === 0 && (
+                  <p role="status" className={styles.loadingMessages}>Không tìm thấy tin nhắn phù hợp.</p>
+                )}
+                {!messageTerm && hasOlder && messages && messages.length > 0 && (
+                  <div className={styles.loadOlderWrap}>
+                    <button
+                      type="button"
+                      className={styles.loadOlderButton}
+                      disabled={loadingOlder}
+                      onClick={() => void loadOlderMessages()}
+                    >
+                      {loadingOlder ? "Đang tải tin nhắn cũ…" : "Tải tin nhắn cũ hơn"}
+                    </button>
+                  </div>
+                )}
+                {visibleMessages && visibleMessages.length > 0 && (
+                  <ol className={styles.messageList}>
+                    {visibleMessages.map((message, index) => {
+                      const prev = index > 0 ? visibleMessages[index - 1] : null;
+                      const showDate = index === 0 || !prev || !isSameCalendarDay(prev.created_at, message.created_at);
+                      const grouped = !messageTerm && shouldGroupMessage(prev, message);
+                      const isOwn = message.user_id === userId;
+                      const canEdit = isOwn && !message.deleted_at && !message.sticker_id;
+                      const canDelete = !message.deleted_at && (isOwn || (activeRoomKind === "group" && Boolean(selectedGroup?.owned)));
+                      const canPin = activeRoomKind === "group" && !message.deleted_at;
+                      const isEditing = editingMessage?.id === message.id;
+                      const imageUrl = activeRoomKind === "group"
+                        ? `/api/groups/${encodeURIComponent(activeRoomId!)}/images/${message.id}`
+                        : `/api/direct/${encodeURIComponent(activeRoomId!)}/images/${message.id}`;
+
+                      return (
+                        <li key={message.id} className={styles.messageRow}>
+                          {showDate && (
+                            <div className={styles.dateDivider} role="separator">
+                              <span>{formatDateDivider(message.created_at)}</span>
+                            </div>
+                          )}
+                          <div
+                            data-message-id={message.id}
+                            data-own={isOwn}
+                            data-grouped={grouped}
+                            data-highlighted={highlightedId === message.id}
+                            className={styles.message}
+                          >
+                            {grouped ? (
+                              <span className={styles.avatarSpacer} aria-hidden="true" />
+                            ) : (
+                              <PixelAvatar
+                                className={styles.memberAvatar}
+                                avatar={message.avatar_id}
+                                username={message.username || "Bạn học"}
+                              />
+                            )}
+                            <div className={styles.messageMain}>
+                              {!grouped && (
+                                <div className={styles.messageMeta}>
+                                  {isOwn || activeRoomKind === "direct" ? (
+                                    <strong>{isOwn ? "Bạn" : message.username || "Bạn học"}</strong>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={styles.authorButton}
+                                      title={`Nhắn riêng với ${message.username || "Bạn học"}`}
+                                      onClick={() => void openDirectWithUser(message.user_id)}
+                                    >
+                                      {message.username || "Bạn học"}
+                                    </button>
+                                  )}
+                                  <time dateTime={message.created_at} title={messageTime(message.created_at, true)}>
+                                    {messageTime(message.created_at)}
+                                  </time>
+                                  {message.edited_at && !message.deleted_at && (
+                                    <span className={styles.editedTag}>đã chỉnh sửa</span>
+                                  )}
+                                  {message.pinned_at && !message.deleted_at && (
+                                    <span className={styles.editedTag}>đã ghim</span>
+                                  )}
+                                </div>
+                              )}
+
+                              {message.deleted_at ? (
+                                <div className={`${styles.bubble} ${styles.revokedBubble}`}>
+                                  Tin nhắn đã được thu hồi
+                                </div>
+                              ) : (
+                                <div className={styles.bubbleShell}>
+                                  {message.sticker_id && stickerIds.includes(message.sticker_id) ? (
+                                    <div className={styles.stickerWrap}>
+                                      {message.reply_to && (
+                                        <button
+                                          type="button"
+                                          className={styles.replyQuote}
+                                          onClick={() => jumpToMessage(message.reply_to!.id)}
+                                        >
+                                          <span className={styles.replyQuoteAuthor}>{message.reply_to.username}</span>
+                                          <span className={styles.replyQuoteText}>{snippetForMessage(message.reply_to)}</span>
+                                        </button>
+                                      )}
+                                      <Image
+                                        className={styles.stickerMessage}
+                                        src={`/stickers/${message.sticker_id}.webp`}
+                                        width={128}
+                                        height={128}
+                                        alt={stickerLabels[message.sticker_id]}
+                                        unoptimized
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className={styles.bubble}>
+                                      {message.reply_to && (
+                                        <button
+                                          type="button"
+                                          className={styles.replyQuote}
+                                          onClick={() => jumpToMessage(message.reply_to!.id)}
+                                        >
+                                          <span className={styles.replyQuoteAuthor}>{message.reply_to.username}</span>
+                                          <span className={styles.replyQuoteText}>{snippetForMessage(message.reply_to)}</span>
+                                        </button>
+                                      )}
+                                      {message.has_image && (
+                                        <button
+                                          type="button"
+                                          className={styles.imageTrigger}
+                                          aria-label="Phóng to ảnh đính kèm"
+                                          onClick={(event) => {
+                                            lightboxReturnFocus.current = event.currentTarget;
+                                            setLightboxImage({
+                                              src: imageUrl,
+                                              alt: message.content || "Ảnh đính kèm trong trò chuyện",
+                                            });
+                                          }}
+                                        >
+                                          {/* The session-protected endpoint streams the original attachment. */}
+                                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                                          <img className={styles.groupImage} src={imageUrl} alt="Ảnh đính kèm" loading="lazy" />
+                                        </button>
+                                      )}
+                                      {isEditing ? (
+                                        <form className={styles.inlineEditForm} onSubmit={(event) => void saveEditMessage(event, message)}>
+                                          <textarea
+                                            className={styles.inlineEditInput}
+                                            aria-label="Chỉnh sửa tin nhắn"
+                                            maxLength={2000}
+                                            autoFocus
+                                            disabled={editSaving}
+                                            value={editingMessage.content}
+                                            onChange={(event) => setEditingMessage({ id: message.id, content: event.target.value })}
+                                            onKeyDown={(event) => {
+                                              if (event.key === "Escape") {
+                                                event.preventDefault();
+                                                setEditingMessage(null);
+                                              } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                                event.preventDefault();
+                                                event.currentTarget.form?.requestSubmit();
+                                              }
+                                            }}
+                                          />
+                                          <div className={styles.inlineEditActions}>
+                                            <button type="button" className={styles.secondaryButton} disabled={editSaving} onClick={() => setEditingMessage(null)}>
+                                              Hủy
+                                            </button>
+                                            <button type="submit" className={styles.primaryButton} disabled={editSaving}>
+                                              {editSaving ? "Đang lưu…" : "Lưu"}
+                                            </button>
+                                          </div>
+                                        </form>
+                                      ) : (
+                                        message.content && (
+                                          <Markdown
+                                            content={activeRoomKind === "group" ? formatGroupMentions(message.content) : message.content}
+                                            chatMath
+                                          />
+                                        )
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {!isEditing && (
+                                    <div className={styles.messageActions} role="toolbar" aria-label="Thao tác tin nhắn">
+                                      <button
+                                        type="button"
+                                        className={styles.messageActionBtn}
+                                        title="Trả lời"
+                                        aria-label="Trả lời tin nhắn"
+                                        onClick={() => {
+                                          setReplyTarget(message);
+                                          composer.current?.focus();
+                                        }}
+                                      >
+                                        <ChatActionGlyph kind="reply" />
+                                      </button>
+                                      {canPin && (
+                                        <button
+                                          type="button"
+                                          className={styles.messageActionBtn}
+                                          disabled={pinBusyId !== null}
+                                          aria-pressed={Boolean(message.pinned_at)}
+                                          title={message.pinned_at ? "Bỏ ghim" : "Ghim tin nhắn"}
+                                          aria-label={message.pinned_at ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+                                          onClick={() => void togglePin(message, !message.pinned_at)}
+                                        >
+                                          <ChatActionGlyph kind="pin" />
+                                        </button>
+                                      )}
+                                      {canEdit && (
+                                        <button
+                                          type="button"
+                                          className={styles.messageActionBtn}
+                                          title="Chỉnh sửa"
+                                          aria-label="Chỉnh sửa tin nhắn"
+                                          onClick={() => setEditingMessage({ id: message.id, content: message.content })}
+                                        >
+                                          <ChatActionGlyph kind="edit" />
+                                        </button>
+                                      )}
+                                      {canDelete && (
+                                        <button
+                                          type="button"
+                                          className={`${styles.messageActionBtn} ${styles.messageActionDanger}`}
+                                          title="Thu hồi"
+                                          aria-label="Thu hồi tin nhắn"
+                                          onClick={() => void revokeMessage(message)}
+                                        >
+                                          <ChatActionGlyph kind="delete" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {activeRoomKind === "group" && !message.deleted_at && (
+                                <>
+                                  <div className={styles.reactionBar}>
+                                    {message.reactions?.map((item) => (
+                                      <button
+                                        type="button"
+                                        className={styles.reactionChip}
+                                        key={item.reaction}
+                                        disabled={reacting}
+                                        aria-pressed={item.reacted}
+                                        aria-label={`${groupReactionOptions[item.reaction].label}: ${item.count}`}
+                                        onClick={() => void reactToMessage(message, item.reaction)}
+                                      >
+                                        {String.fromCodePoint(groupReactionOptions[item.reaction].code)} <span>{item.count}</span>
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      className={styles.reactionChip}
+                                      aria-label="Thả cảm xúc"
+                                      title="Thả cảm xúc"
+                                      disabled={reacting}
+                                      aria-expanded={reactionMenu === message.id}
+                                      onClick={() => setReactionMenu((current) => current === message.id ? null : message.id)}
+                                    >
+                                      <SidebarIcon name="smile" />
+                                    </button>
+                                  </div>
+                                  {reactionMenu === message.id && (
+                                    <div
+                                      className={styles.reactionPicker}
+                                      role="group"
+                                      aria-label="Cảm xúc cho tin nhắn"
+                                      onKeyDown={(event) => { if (event.key === "Escape") setReactionMenu(null); }}
+                                    >
+                                      {(Object.keys(groupReactionOptions) as GroupReaction[]).map((reaction) => {
+                                        const option = groupReactionOptions[reaction];
+                                        return (
+                                          <button
+                                            type="button"
+                                            className={styles.reactionChip}
+                                            key={reaction}
+                                            title={option.label}
+                                            aria-label={option.label}
+                                            disabled={reacting}
+                                            aria-pressed={message.reactions?.some((item) => item.reaction === reaction && item.reacted) ?? false}
+                                            onClick={() => void reactToMessage(message, reaction)}
+                                          >
+                                            {String.fromCodePoint(option.code)}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </div>
+              {!messageTerm && hasNewMessages && (
+                <button
+                  type="button"
+                  className={styles.jumpButton}
+                  onClick={() => {
+                    nearBottom.current = true;
+                    setHasNewMessages(false);
+                    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+                  }}
+                >
+                  Có tin nhắn mới · Xem mới nhất
+                </button>
+              )}
             </div>
+
             <form className={styles.composer} onSubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-              <label className="sr-only" htmlFor={`${formId}-message`}>Gửi tin nhắn cho nhóm</label>
+              <label className="sr-only" htmlFor={`${formId}-message`}>
+                {activeRoomKind === "direct" ? "Gửi tin nhắn riêng" : "Gửi tin nhắn cho nhóm"}
+              </label>
+
+              {replyTarget && (
+                <div className={styles.replyBanner}>
+                  <div className={styles.replyBannerBody}>
+                    <strong>Đang trả lời {replyTarget.user_id === userId ? "chính mình" : replyTarget.username || "Bạn học"}</strong>
+                    <span>{snippetForMessage(replyTarget)}</span>
+                  </div>
+                  <button type="button" className={styles.pinnedAction} onClick={() => setReplyTarget(null)}>
+                    Hủy
+                  </button>
+                </div>
+              )}
+
+              {mentionCandidates.length > 0 && (
+                <div className={styles.mentionMenu} role="listbox" aria-label="Nhắc tên thành viên">
+                  {mentionCandidates.map((member, index) => (
+                    <button
+                      type="button"
+                      key={member.id}
+                      role="option"
+                      aria-selected={index === safeMentionIndex}
+                      className={styles.mentionOption}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        pickMention(member);
+                      }}
+                    >
+                      <PixelAvatar className={styles.memberAvatar} avatar={member.avatar_id} username={member.username} />
+                      <span>@{member.username}</span>
+                      {member.is_owner && <span className={styles.mentionOwnerTag}>Chủ nhóm</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className={styles.composerRow}>
                 <div className={styles.composerBar}>
                   <div className={styles.attachmentTools}>
-                    <button type="button" className={styles.attachmentButton} disabled={sending}
-                      title="Đính kèm ảnh tối đa 512 KB" aria-label="Đính kèm ảnh"
-                      onClick={() => imagePicker.current?.click()}><SidebarIcon name="attach" /></button>
-                    <input ref={imagePicker} hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={sending}
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          event.currentTarget.value = "";
-                          if (file) attachImage(file);
-                        }} />
-                    <button type="button" className={styles.attachmentButton} aria-expanded={emojiOpen} disabled={sending}
-                      title="Sticker và emoji" aria-label="Sticker và emoji"
-                      onClick={() => setEmojiOpen((open) => !open)}><SidebarIcon name="smile" /></button>
+                    <button
+                      type="button"
+                      className={styles.attachmentButton}
+                      disabled={sending}
+                      title="Đính kèm ảnh tối đa 512 KB"
+                      aria-label="Đính kèm ảnh"
+                      onClick={() => imagePicker.current?.click()}
+                    >
+                      <SidebarIcon name="attach" />
+                    </button>
+                    <input
+                      ref={imagePicker}
+                      hidden
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={sending}
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (file) attachImage(file);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className={styles.attachmentButton}
+                      aria-expanded={emojiOpen}
+                      disabled={sending}
+                      title="Sticker và emoji"
+                      aria-label="Sticker và emoji"
+                      onClick={() => setEmojiOpen((open) => !open)}
+                    >
+                      <SidebarIcon name="smile" />
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.attachmentButton} ${styles.mathButton}`}
+                      disabled={sending}
+                      title="Chèn công thức toán ($...$)"
+                      aria-label="Chèn công thức toán"
+                      onClick={insertQuickMath}
+                    >
+                      $x$
+                    </button>
                   </div>
-                  <textarea id={`${formId}-message`} ref={composer} value={draft} maxLength={2000} rows={1}
-                    placeholder="Nhập tin nhắn…"
-                    onChange={(event) => setDraft(event.target.value)}
-                    aria-describedby={`${formId}-message-hint`} disabled={sending}
+                  <textarea
+                    id={`${formId}-message`}
+                    ref={composer}
+                    value={draft}
+                    maxLength={2000}
+                    rows={1}
+                    placeholder={activeRoomKind === "direct" ? "Nhập tin nhắn riêng…" : "Nhập tin nhắn hoặc gõ @ để nhắc tên…"}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const cursor = event.target.selectionStart ?? value.length;
+                      setDraft(value);
+                      updateMentionFromField(value, cursor);
+                    }}
+                    onClick={(event) => {
+                      updateMentionFromField(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+                    }}
+                    aria-describedby={`${formId}-message-hint`}
+                    disabled={sending}
                     onPaste={(event) => {
                       const file = Array.from(event.clipboardData.files).find((item) => item.type.startsWith("image/"));
                       if (!file) return;
                       event.preventDefault();
                       attachImage(file);
                     }}
-                    onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
+                    onKeyDown={(event) => {
+                      if (mentionCandidates.length > 0) {
+                        if (event.key === "ArrowDown") {
+                          event.preventDefault();
+                          setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
+                          return;
+                        }
+                        if (event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setMentionIndex((idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length);
+                          return;
+                        }
+                        if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+                          event.preventDefault();
+                          pickMention(mentionCandidates[safeMentionIndex]);
+                          return;
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setMentionState(null);
+                          return;
+                        }
+                      }
+                      if (event.key === "Escape" && replyTarget && !emojiOpen) {
+                        event.preventDefault();
+                        setReplyTarget(null);
+                        return;
+                      }
+                      if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
                   <button type="submit" className={styles.sendButton} disabled={sending || (!draft.trim() && !image)}>
                     <PixelNavigationIcon name="send" className={styles.pixel} /> {sending ? "Đang gửi..." : "Gửi tin"}
                   </button>
                 </div>
-                {image && <button type="button" className={styles.clearAttachment} disabled={sending}
-                  title={image.name} onClick={() => setImage(null)}>Bỏ ảnh: {image.name}</button>}
-                {emojiOpen && <div className={styles.expressionPicker} onKeyDown={(event) => {
-                  if (event.key === "Escape") { setEmojiOpen(false); composer.current?.focus(); }
-                }}>
-                  <div className={styles.stickerGrid} role="group" aria-label="Sticker LearnStep">
-                    {stickerIds.map((sticker) => <button type="button" key={sticker} disabled={sending}
-                      title={stickerLabels[sticker]} aria-label={`Gửi sticker: ${stickerLabels[sticker]}`}
-                      onClick={() => void sendMessage(sticker)}>
-                      <Image src={`/stickers/${sticker}.webp`} width={52} height={52} alt="" unoptimized />
-                    </button>)}
+
+                {image && (
+                  <div className={styles.attachmentPreview}>
+                    {imagePreviewUrl && (
+                      <button
+                        type="button"
+                        className={styles.attachmentThumbBtn}
+                        aria-label="Xem trước ảnh đính kèm"
+                        onClick={(event) => {
+                          lightboxReturnFocus.current = event.currentTarget;
+                          setLightboxImage({ src: imagePreviewUrl, alt: image.name });
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img className={styles.attachmentThumb} src={imagePreviewUrl} alt={image.name} />
+                      </button>
+                    )}
+                    <div className={styles.attachmentMeta}>
+                      <strong>{image.name}</strong>
+                      <small>{Math.max(1, Math.round(image.size / 1024))} KB</small>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.pinnedAction}
+                      disabled={sending}
+                      onClick={() => setImage(null)}
+                    >
+                      Bỏ ảnh
+                    </button>
                   </div>
-                  <div className={styles.attachmentTools} role="group" aria-label="Chọn emoji">
-                    {groupEmojis.map((code) => {
-                      const value = String.fromCodePoint(code);
-                      return <button key={code} type="button" disabled={sending} onClick={() => {
-                        const field = composer.current;
-                        const start = field?.selectionStart ?? draft.length;
-                        const end = field?.selectionEnd ?? start;
-                        const next = draft.slice(0, start) + value + draft.slice(end);
-                        if (next.length > 2000) return;
-                        setDraft(next);
+                )}
+
+                {emojiOpen && (
+                  <div
+                    className={styles.expressionPicker}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
                         setEmojiOpen(false);
-                        requestAnimationFrame(() => {
-                          field?.focus();
-                          field?.setSelectionRange(start + value.length, start + value.length);
-                        });
-                      }}>{value}</button>;
-                    })}
+                        composer.current?.focus();
+                      }
+                    }}
+                  >
+                    <div className={styles.stickerGrid} role="group" aria-label="Sticker LearnStep">
+                      {stickerIds.map((sticker) => (
+                        <button
+                          type="button"
+                          key={sticker}
+                          disabled={sending}
+                          title={stickerLabels[sticker]}
+                          aria-label={`Gửi sticker: ${stickerLabels[sticker]}`}
+                          onClick={() => void sendMessage(sticker)}
+                        >
+                          <Image src={`/stickers/${sticker}.webp`} width={52} height={52} alt="" unoptimized />
+                        </button>
+                      ))}
+                    </div>
+                    <div className={styles.attachmentTools} role="group" aria-label="Chọn emoji">
+                      {groupEmojis.map((code) => {
+                        const value = String.fromCodePoint(code);
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            disabled={sending}
+                            onClick={() => {
+                              const field = composer.current;
+                              const start = field?.selectionStart ?? draft.length;
+                              const end = field?.selectionEnd ?? start;
+                              const next = draft.slice(0, start) + value + draft.slice(end);
+                              if (next.length > 2000) return;
+                              setDraft(next);
+                              setEmojiOpen(false);
+                              requestAnimationFrame(() => {
+                                field?.focus();
+                                field?.setSelectionRange(start + value.length, start + value.length);
+                              });
+                            }}
+                          >
+                            {value}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>}
+                )}
               </div>
-              <div className={styles.composerHint} id={`${formId}-message-hint`}><span>{username ? `${username} · ` : ""}Dán ảnh vào ô chat · Ctrl + Enter để gửi</span><span>{draft.length}/2000</span></div>
+              <div className={styles.composerHint} id={`${formId}-message-hint`}>
+                <span>
+                  {username ? `${username} · ` : ""}Enter để gửi · Shift + Enter xuống dòng
+                  {activeRoomKind === "group" ? " · Gõ @ để nhắc tên" : ""} · Dán ảnh trực tiếp
+                </span>
+                <span>{draft.length}/2000</span>
+              </div>
             </form>
-          </> : <div className={styles.membershipGate}>
-            <span className={styles.emptyMonogram} aria-hidden="true">NH</span><span className={styles.eyebrow}>GẶP NHỮNG NGƯỜI CÙNG HỌC</span>
-            <h3>Thêm một góc nhìn, hiểu bài thêm một chút</h3><p>Tham gia nhóm để đọc và gửi tin nhắn, cùng đặt câu hỏi và chia sẻ cách giải theo môn học.</p>
-            <button type="button" className={styles.primaryButton} disabled={membershipBusy !== null} onClick={() => void changeMembership(true)}>{membershipBusy === selectedGroup.id ? "Đang tham gia..." : "Tham gia nhóm học"}</button>
+          </>
+        ) : sidebarMode === "groups" && selectedGroup ? (
+          <div className={styles.membershipGate}>
+            <span className={styles.emptyMonogram} aria-hidden="true">NH</span>
+            <span className={styles.eyebrow}>GẶP NHỮNG NGƯỜI CÙNG HỌC</span>
+            <h3>Thêm một góc nhìn, hiểu bài thêm một chút</h3>
+            <p>Tham gia nhóm để đọc và gửi tin nhắn, cùng đặt câu hỏi và chia sẻ cách giải theo môn học.</p>
+            <button type="button" className={styles.primaryButton} disabled={membershipBusy !== null} onClick={() => void changeMembership(true)}>
+              {membershipBusy === selectedGroup.id ? "Đang tham gia..." : "Tham gia nhóm học"}
+            </button>
             <small>Tài liệu và cuộc trò chuyện riêng của bạn không được chia sẻ vào nhóm.</small>
-          </div>}
-        </> : <div className={styles.welcome}>
-          <button type="button" className={styles.backButton} onClick={() => setMobileRoom(false)}>Danh sách nhóm</button>
-          <Image src="/illustrations/study-group.webp" alt="" width={432} height={288}
-            className={styles.welcomeArt} unoptimized />
-          <h2 id={roomTitleId}>{unavailable ? "Chưa tìm thấy nhóm học này" : "Bài khó cũng dễ hơn khi có bạn học"}</h2>
-          <p>{unavailable ? "Nhóm không có trong danh sách hiện tại. Hãy tải lại danh sách hoặc chọn một nhóm khác để tiếp tục." : "Chọn một nhóm theo môn để cùng đặt câu hỏi, chia sẻ cách giải và giữ nhịp học tập mỗi ngày."}</p>
-          {unavailable ? <button type="button" className={styles.primaryButton} onClick={() => { setSubject(""); setListRefresh((current) => current + 1); }}>Tải lại danh sách nhóm</button>
-            : <button type="button" className={styles.primaryButton} onClick={() => { setMobileRoom(false); setCreating(true); }}>Tạo nhóm học của bạn</button>}
-          <div className={styles.welcomeSubjects}>{subjectOptions.map((option) => <button type="button" key={option.value} onClick={() => { setSubject(option.value); setMobileRoom(false); }}>{option.label}</button>)}</div>
-        </div>}
+          </div>
+        ) : (
+          <div className={styles.welcome}>
+            <button type="button" className={styles.backButton} onClick={() => setMobileRoom(false)}>
+              {sidebarMode === "direct" ? "Danh sách nhắn riêng" : "Danh sách nhóm"}
+            </button>
+            <Image src="/illustrations/study-group.webp" alt="" width={432} height={288} className={styles.welcomeArt} unoptimized />
+            <h2 id={roomTitleId}>
+              {sidebarMode === "direct"
+                ? "Trao đổi riêng 1-1 với bạn học"
+                : unavailable
+                  ? "Chưa tìm thấy nhóm học này"
+                  : "Bài khó cũng dễ hơn khi có bạn học"}
+            </h2>
+            <p>
+              {sidebarMode === "direct"
+                ? "Chọn một bạn học theo username hoặc nhấn “Nhắn riêng” trong danh sách thành viên nhóm học để bắt đầu."
+                : unavailable
+                  ? "Nhóm không có trong danh sách hiện tại. Hãy tải lại danh sách hoặc chọn một nhóm khác để tiếp tục."
+                  : "Chọn một nhóm theo môn để cùng đặt câu hỏi, chia sẻ cách giải và giữ nhịp học tập mỗi ngày."}
+            </p>
+            {sidebarMode === "groups" && (
+              unavailable ? (
+                <button type="button" className={styles.primaryButton} onClick={() => { setSubject(""); setListRefresh((current) => current + 1); }}>
+                  Tải lại danh sách nhóm
+                </button>
+              ) : (
+                <button type="button" className={styles.primaryButton} onClick={() => { setMobileRoom(false); setCreating(true); }}>
+                  Tạo nhóm học của bạn
+                </button>
+              )
+            )}
+            {sidebarMode === "groups" && (
+              <div className={styles.welcomeSubjects}>
+                {subjectOptions.map((option) => (
+                  <button type="button" key={option.value} onClick={() => { setSubject(option.value); setMobileRoom(false); }}>
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
+
+      {lightboxImage && (
+        <div
+          className={styles.lightboxBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Phóng to ảnh trò chuyện"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setLightboxImage(null);
+              lightboxReturnFocus.current?.focus();
+            }
+          }}
+        >
+          <div className={styles.lightboxDialog}>
+            <header className={styles.lightboxHeader}>
+              <strong>{lightboxImage.alt}</strong>
+              <button
+                ref={lightboxCloseBtn}
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => {
+                  setLightboxImage(null);
+                  lightboxReturnFocus.current?.focus();
+                }}
+              >
+                Đóng
+              </button>
+            </header>
+            <div className={styles.lightboxStage}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={lightboxImage.src} alt={lightboxImage.alt} />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

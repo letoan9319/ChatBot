@@ -58,6 +58,19 @@ def test_deploy_reasoning_effort_research_none_and_medium_to_low_fallback(monkey
     assert calls[0]["reasoning_effort"] == "none"
     assert calls[0]["max_completion_tokens"] == 2048
 
+    calls.clear()
+    out_custom = list(
+        generate(
+            "deploy-test-key",
+            [{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+            max_output_tokens=12288,
+        )
+    )
+    assert out_custom == ["Ok"]
+    assert calls[0]["reasoning_effort"] == "low"
+    assert calls[0]["max_completion_tokens"] == 12288
+
 
 def test_deploy_429_respects_clamped_retry_after_and_is_retryable(monkeypatch):
     monkeypatch.setattr(

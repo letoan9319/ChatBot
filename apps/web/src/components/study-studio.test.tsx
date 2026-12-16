@@ -86,6 +86,28 @@ describe("StudyStudio", () => {
     expect(html).toContain("1080p (Cao)");
     expect(html).toContain("Trúc Ly");
     expect(html).toContain("Tạo video");
+
+    const flashcardHtml = renderToStaticMarkup(
+      <StudyStudio
+        conversationId="conv-1"
+        temporary={false}
+        selectedDocuments={[]}
+        chatSubject="calculus"
+        defaultTopic="Chuỗi lũy thừa"
+        workerOnline
+        quotaBlocked={false}
+        onQuotaChanged={noop}
+        onCollapse={noop}
+        initialItems={[]}
+        initialDrawer="flashcards"
+      />,
+    );
+    expect(flashcardHtml).toContain("Số lượng thẻ (tối đa 50)");
+    expect(flashcardHtml).toContain('type="number"');
+    expect(flashcardHtml).toContain('min="1"');
+    expect(flashcardHtml).toContain('max="50"');
+    expect(flashcardHtml).toContain("Chọn nhanh số lượng thẻ");
+    expect(flashcardHtml).toContain(">50<");
   });
 
   it("renders running video progress with stop control alongside ready flashcards and quiz items", () => {

@@ -79,5 +79,28 @@ describe("StudyToolbar role gating", () => {
     expect(html).toContain("Chu kỳ 5 giờ");
     expect(html).toContain("Hôm nay (giờ Việt Nam)");
     expect(html).not.toContain("Nhịp gửi (1 lượt / 5 giây)");
+
+    const withLeading = renderToStaticMarkup(
+      <StudyToolbar
+        username="minh_anh"
+        avatar={null}
+        permissions={resolveUserPermissions([])}
+        online
+        loading={false}
+        provider="deploy_with_ollama_fallback"
+        quota={null}
+        streak={null}
+        streakError=""
+        title="Trợ giảng LearnStep"
+        subtitle=""
+        leadingAction={<button type="button" aria-label="Mở thanh bên trái">Expand</button>}
+        onSignOut={noopAsync}
+        onOpenConversation={noop}
+        onOpenGroup={noop}
+        onOpenSettings={noop}
+        onOpenGuide={noop}
+      />,
+    );
+    expect(withLeading).toContain('aria-label="Mở thanh bên trái"');
   });
 });

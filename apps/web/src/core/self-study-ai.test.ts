@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { messageSchema } from "./validation";
 import {
-  cardPrompt, cardsFromMistakes, cleanGenerated, parseCards, parseQuiz, practiceSchema, practiceScore, quizPrompt,
-  sanitizeCardMath,
+  cardPrompt, cardsFromMistakes, cleanGenerated, hasValidCardMath, parseCards, parseQuiz, practiceSchema,
+  practiceScore, quizPrompt, sanitizeCardMath,
 } from "./self-study-ai";
 
 // Mirrors the worker's EXERCISE_REQUEST and CONCEPT_QUESTION patterns (rag.py) with Unicode word boundaries.
@@ -25,13 +25,23 @@ describe("self-study generation prompts", () => {
     expect(cardPrompt("Ma trận", "linear-algebra", 5, true)).toContain("tài liệu đã chọn");
     expect(cardPrompt("Ma trận", "linear-algebra", 5, true)).toMatch(/^Soạn 5 thẻ ghi nhớ(?=\s)/);
     expect(quizPrompt("Ma trận", "linear-algebra", 5, false)).toContain("giáo trình của môn");
+
+    const excludes = Array.from({ length: 30 }, (_, i) => `Câu hỏi ôn tập số ${i + 1} rất dài về chuỗi số và bán kính hội tụ`);
+    const maxPrompt = cardPrompt("Ôn tập cuối kỳ Giải tích 1", "calculus", 50, false, excludes);
+    expect(maxPrompt.length).toBeLessThanOrEqual(1950);
+    expect(messageSchema.safeParse({ question: maxPrompt, documentIds: [], key: crypto.randomUUID() }).success).toBe(true);
+    expect(maxPrompt).toMatch(conceptQuestion);
+    expect(maxPrompt).not.toMatch(exerciseRequest);
+    expect(maxPrompt).toContain("Không lặp lại các câu hỏi đã có:");
   });
 });
 
 describe("sanitizeCardMath", () => {
-  it("unwraps backticked formulas, unescapes dollars, trims inner spacing, and closes unbalanced math", () => {
+  it("unwraps backticked formulas, converts tex brackets, unescapes dollars, and closes unbalanced math", () => {
     expect(sanitizeCardMath("Với mọi `$\\varepsilon > 0$` và `\\lim_{x \\to a} f(x)`"))
       .toBe("Với mọi $\\varepsilon > 0$ và $\\lim_{x \\to a} f(x)$");
+    expect(sanitizeCardMath("Bán kính \\(R = 1 / \\limsup |a_n|^{1/n}\\) và \\[\\sum_{n=0}^{\\infty} a_n x^n\\]"))
+      .toBe("Bán kính $R = 1 / \\limsup |a_n|^{1/n}$ và\n$$\n\\sum_{n=0}^{\\infty} a_n x^n\n$$");
     expect(sanitizeCardMath("Đạo hàm \\$f'(x) = 2x\\$")).toBe("Đạo hàm $f'(x) = 2x$");
     expect(sanitizeCardMath("Điều kiện $ \\delta > 0 $ và giá trị \\$50")).toBe("Điều kiện $\\delta > 0$ và giá trị \\$50");
     expect(sanitizeCardMath("Với $\\varepsilon > 0$, ta có $\\delta > 0."))
@@ -39,10 +49,21 @@ describe("sanitizeCardMath", () => {
   });
 });
 
+describe("hasValidCardMath", () => {
+  it("accepts clean KaTeX and rejects truncated formulas or bare TeX commands", () => {
+    expect(hasValidCardMath("Giới hạn $\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1$")).toBe(true);
+    expect(hasValidCardMath("$R = \\frac{1}{\\limsup_{n \\to \\infty} \\sqrt$")).toBe(false);
+    expect(hasValidCardMath("R = \\frac{1}{2}")).toBe(false);
+  });
+});
+
 describe("parsing generated content", () => {
-  it("cleans citations and the worker's trailing notes", () => {
-    expect(cleanGenerated("Đạo hàm [S1] là giới hạn [S12].\n\n*Kiến thức tổng quát · Không có trích dẫn tài liệu.*"))
-      .toBe("Đạo hàm là giới hạn.");
+  it("cleans citations and multi-paragraph trailing worker notices", () => {
+    expect(
+      cleanGenerated(
+        "Đạo hàm [S1] là giới hạn [S12].\n\n*Kiến thức tổng quát · Không có trích dẫn tài liệu.*\n\n*Đã chạm giới hạn độ dài. Bạn có thể hỏi tiếp về phần còn lại.*",
+      ),
+    ).toBe("Đạo hàm là giới hạn.");
     expect(cleanGenerated("Dòng *nghiêng* giữa câu\nkết thúc")).toBe("Dòng *nghiêng* giữa câu\nkết thúc");
   });
 
@@ -59,8 +80,13 @@ describe("parsing generated content", () => {
       "thì tồn tại $c$ với $f'(c) = 0$.",
       "Thẻ 3:",
       "Hỏi: Thiếu đáp án",
+      "Thẻ 4:",
+      "Hỏi: Bán kính hội tụ?",
+      "Đáp: $R = \\frac{1}{\\limsup_{n \\to \\infty} \\sqrt",
       "",
       "*Kiến thức tổng quát · Không có trích dẫn tài liệu.*",
+      "",
+      "*Đã chạm giới hạn độ dài. Bạn có thể hỏi tiếp về phần còn lại.*",
     ].join("\n");
     expect(parseCards(answer)).toEqual([
       { front: "Đạo hàm của $\\sin x$?", back: "$\\cos x$" },

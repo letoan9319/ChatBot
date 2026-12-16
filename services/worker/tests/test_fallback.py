@@ -461,5 +461,24 @@ def test_deploy_output_limit_after_content_does_not_fallback_or_trip_circuit(mon
         for chunk in value.generate([]):
             chunks.append(chunk)
     assert "".join(chunks) == "partial deploy"
+
+
+def test_deploy_structured_study_uses_low_reasoning_and_expanded_token_budget(monkeypatch):
+    seen = []
+
+    def fake_deploy(api_key, messages, **kwargs):
+        seen.append(kwargs)
+        yield "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", fake_deploy)
+    value = deploy_models(lambda *_args, **_kwargs: pytest.fail("local should not run"))
+
+    assert "".join(value.generate([{"role": "user", "content": "chat"}])) == "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
+    assert seen[-1]["reasoning_effort"] == "medium"
+    assert seen[-1]["max_output_tokens"] is None
+
+    assert "".join(value.generate([{"role": "user", "content": "cards"}], structured=True)) == "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
+    assert seen[-1]["reasoning_effort"] == "low"
+    assert seen[-1]["max_output_tokens"] == 12288
     assert value.last_generation_provider == "deploy"
     assert value._consecutive_failures == 0

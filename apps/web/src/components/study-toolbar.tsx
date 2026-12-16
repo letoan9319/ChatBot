@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { AiQuota, StudyStreak, WorkerProvider } from "@/core/types";
 import type { UserPermissions } from "@/core/roles";
@@ -15,7 +15,7 @@ import styles from "./study-workspace.module.css";
 
 type Panel = "streak" | "status" | "quota" | "account";
 
-export function StudyToolbar({ username, avatar, permissions, online, loading, provider, quota = null, quotaError = "", streak, streakError, title, subtitle, showStreak = true, onSignOut, onOpenConversation, onOpenGroup, onOpenSettings, onOpenGuide }: {
+export function StudyToolbar({ username, avatar, permissions, online, loading, provider, quota = null, quotaError = "", streak, streakError, title, subtitle, showStreak = true, leadingAction, onSignOut, onOpenConversation, onOpenGroup, onOpenDirectThread, onOpenSettings, onOpenGuide }: {
   username: string;
   avatar: AvatarId | null;
   permissions: UserPermissions;
@@ -29,9 +29,11 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
   title: string;
   subtitle: string;
   showStreak?: boolean;
+  leadingAction?: ReactNode;
   onSignOut: () => Promise<void>;
   onOpenConversation: (id: string) => void;
   onOpenGroup: (id: string) => void;
+  onOpenDirectThread?: (id: string) => void;
   onOpenSettings: () => void;
   onOpenGuide: (trigger: HTMLButtonElement) => void;
 }) {
@@ -66,6 +68,7 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
 
   return (
     <header className={styles.topbar} ref={header}>
+      {leadingAction}
       <div className={styles.pageHeading}><h1 id="study-workspace-heading" tabIndex={-1}>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>
       <div className={styles.toolbarActions}>
         <button type="button" className={styles.statusButton} id="toolbar-status"
@@ -91,7 +94,7 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
           <strong>{streak && !streakError ? streak.current : "…"}</strong>
           <span className={styles.streakUnit}>ngày</span>
         </button>}
-        <NotificationCenter onOpenConversation={onOpenConversation} onOpenGroup={onOpenGroup} />
+        <NotificationCenter onOpenConversation={onOpenConversation} onOpenGroup={onOpenGroup} onOpenDirectThread={onOpenDirectThread} />
         <button type="button" className={styles.guideButton} aria-label="Hướng dẫn sử dụng" aria-haspopup="dialog"
           onClick={(event) => {
             setPanel(null);

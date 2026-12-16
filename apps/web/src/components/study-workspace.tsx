@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { browserClient } from "@/core/supabase-browser";
@@ -94,6 +94,69 @@ const location = (source: Source) =>
         .join(" · ");
 
 const ignoreReveal = () => {};
+
+const SIDEBAR_LAYOUT_KEY = "learnstep-sidebar-layout-v1";
+const DEFAULT_LEFT_WIDTH = 224;
+const MIN_LEFT_WIDTH = 180;
+const MAX_LEFT_WIDTH = 380;
+const DEFAULT_RIGHT_WIDTH = 340;
+const MIN_RIGHT_WIDTH = 280;
+const MAX_RIGHT_WIDTH = 560;
+
+function clampSidebarWidth(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.round(Math.min(max, Math.max(min, value)));
+}
+
+function ResizeHandle({
+  side,
+  value,
+  min,
+  max,
+  defaultWidth,
+  active,
+  onStartResize,
+  onStepWidth,
+  onResetWidth,
+}: {
+  side: "left" | "right";
+  value: number;
+  min: number;
+  max: number;
+  defaultWidth: number;
+  active: boolean;
+  onStartResize: (clientX: number) => void;
+  onStepWidth: (delta: number) => void;
+  onResetWidth: (next: number) => void;
+}) {
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={side === "left" ? "Điều chỉnh độ rộng thanh bên trái" : "Điều chỉnh độ rộng thanh bên phải"}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      className={side === "left" ? styles.resizeHandleLeft : styles.resizeHandleRight}
+      data-active={active}
+      onPointerDown={(event) => {
+        event.preventDefault();
+        onStartResize(event.clientX);
+      }}
+      onDoubleClick={() => onResetWidth(defaultWidth)}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          onStepWidth(side === "left" ? -16 : 16);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          onStepWidth(side === "left" ? 16 : -16);
+        }
+      }}
+    />
+  );
+}
 const WIKIMEDIA_IMAGE_URL = /^https:\/\/(?:upload|thumb)\.wikimedia\.org\/wikipedia\//;
 const DOCUMENT_FIGURE_URL = /^\/api\/documents\/[0-9a-f-]{36}\/figures\/[0-9a-f-]{36}$/i;
 const STUDY_DOCUMENT_PAGE_URL = /^\/study\/documents\/[0-9a-f-]{36}(?:\?[a-z0-9_=&%-]*)?$/i;
@@ -144,6 +207,8 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   });
   const [question, setQuestion] = useState("");
   const [questionImage, setQuestionImage] = useState<{ file: File; key: string; prepared?: File; documentId?: string } | null>(null);
+  const [questionImagePreview, setQuestionImagePreview] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [readingImage, setReadingImage] = useState(false);
   const [chatSubject, setChatSubject] = useState<Subject | "">("");
   const [failedImages, setFailedImages] = useState<Record<string, true>>({});
@@ -161,6 +226,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const [dueReload, setDueReload] = useState(0);
   const [reviewRequest, setReviewRequest] = useState(0);
   const [groupToOpen, setGroupToOpen] = useState<string | null>(null);
+  const [directThreadToOpen, setDirectThreadToOpen] = useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
   const [copiedMessage, setCopiedMessage] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -177,9 +243,77 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   );
   const [libraryView, setLibraryView] = useState<"knowledge" | "documents" | "history">(initialLibrary ?? "knowledge");
   const [rightPanel, setRightPanel] = useState<"studio" | "sources" | null>("studio");
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
+  const [rightWidth, setRightWidth] = useState(DEFAULT_RIGHT_WIDTH);
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+  const shellRef = useRef<HTMLElement>(null);
+  const sidebarLayoutReady = useRef(false);
+  const resizeCleanup = useRef<(() => void) | null>(null);
   const sourcesOpen = rightPanel === "sources";
   const studioOpen = rightPanel === "studio";
   const rightPanelOpen = rightPanel !== null;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(SIDEBAR_LAYOUT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{ leftCollapsed: unknown; leftWidth: unknown; rightWidth: unknown }>;
+        if (typeof parsed.leftCollapsed === "boolean") setLeftCollapsed(parsed.leftCollapsed);
+        if (typeof parsed.leftWidth === "number") setLeftWidth(clampSidebarWidth(parsed.leftWidth, MIN_LEFT_WIDTH, MAX_LEFT_WIDTH));
+        if (typeof parsed.rightWidth === "number") setRightWidth(clampSidebarWidth(parsed.rightWidth, MIN_RIGHT_WIDTH, MAX_RIGHT_WIDTH));
+      }
+    } catch {
+      // Ignore storage access errors in restricted contexts.
+    }
+    sidebarLayoutReady.current = true;
+    return () => {
+      resizeCleanup.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarLayoutReady.current) return;
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_LAYOUT_KEY,
+        JSON.stringify({ leftCollapsed, leftWidth, rightWidth }),
+      );
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [leftCollapsed, leftWidth, rightWidth]);
+
+  function startSidebarResize(side: "left" | "right", startX: number) {
+    resizeCleanup.current?.();
+    const shell = shellRef.current;
+    const effectiveZoom = shell && shell.offsetWidth > 0
+      ? shell.getBoundingClientRect().width / shell.offsetWidth
+      : 1;
+    const safeZoom = effectiveZoom > 0.1 ? effectiveZoom : 1;
+    const originWidth = side === "left" ? leftWidth : rightWidth;
+    setResizingSide(side);
+
+    const onMove = (event: PointerEvent) => {
+      const delta = (event.clientX - startX) / safeZoom;
+      if (side === "left") {
+        setLeftWidth(clampSidebarWidth(originWidth + delta, MIN_LEFT_WIDTH, MAX_LEFT_WIDTH));
+      } else {
+        setRightWidth(clampSidebarWidth(originWidth - delta, MIN_RIGHT_WIDTH, MAX_RIGHT_WIDTH));
+      }
+    };
+    const cleanup = () => {
+      setResizingSide(null);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      resizeCleanup.current = null;
+    };
+    resizeCleanup.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  }
   const questionInput = useRef<HTMLTextAreaElement>(null);
   const chatScroll = useRef<HTMLDivElement>(null);
   const followConversation = useRef(true);
@@ -395,6 +529,18 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [previewImage, closePreviewImage]);
+
+  useEffect(() => {
+    if (!questionImage?.file || typeof URL.createObjectURL !== "function") {
+      setQuestionImagePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(questionImage.file);
+    setQuestionImagePreview(url);
+    return () => {
+      URL.revokeObjectURL?.(url);
+    };
+  }, [questionImage]);
 
   function changeChatSubject(subject: Subject | "") {
     setChatSubject(subject);
@@ -690,6 +836,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     setTab("chat");
     setQuestion("");
     setQuestionImage(null);
+    setShowScrollToBottom(false);
     setPreviewImage(null);
     requestIdentity.current = null;
   }
@@ -766,7 +913,13 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     closeGuide(true);
   }
   function openGroup(id: string) {
+    setDirectThreadToOpen(null);
     setGroupToOpen(id);
+    setView("groups");
+  }
+  function openDirectThread(id: string) {
+    setGroupToOpen(null);
+    setDirectThreadToOpen(id);
     setView("groups");
   }
   async function copyMessage(message: Message) {
@@ -795,10 +948,33 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   }
 
   return (
-    <main className={styles.shell} data-answer-font-size={preferences.answerFontSize} data-view={view}>
+    <main
+      ref={shellRef}
+      className={styles.shell}
+      data-answer-font-size={preferences.answerFontSize}
+      data-view={view}
+      data-left-collapsed={leftCollapsed}
+      data-resizing={Boolean(resizingSide)}
+      style={{
+        "--left-sidebar-width": `${leftWidth}px`,
+        "--right-sidebar-width": `${rightWidth}px`,
+      } as CSSProperties}
+    >
       <aside className={styles.appNavigation} aria-label="Điều hướng ứng dụng">
         <div className={styles.navigationBrand}>
           <Brand workspace onWorkspaceHome={() => setView("overview")} />
+          <button
+            type="button"
+            className={styles.sidebarCollapseButton}
+            aria-label="Thu gọn thanh bên trái"
+            title="Thu gọn thanh bên trái"
+            onClick={() => setLeftCollapsed(true)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
         </div>
         <nav aria-label="Điều hướng góc học tập">
           <div className={styles.navigationLinks}>
@@ -839,14 +1015,41 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             <PixelNavigationIcon name="settings" className={styles.navigationIcon} /><span>Cài đặt</span>
           </button>
         </nav>
+        {!leftCollapsed && (
+          <ResizeHandle
+            side="left"
+            value={leftWidth}
+            min={MIN_LEFT_WIDTH}
+            max={MAX_LEFT_WIDTH}
+            defaultWidth={DEFAULT_LEFT_WIDTH}
+            active={resizingSide === "left"}
+            onStartResize={(clientX) => startSidebarResize("left", clientX)}
+            onStepWidth={(delta) => setLeftWidth((w) => clampSidebarWidth(w + delta, MIN_LEFT_WIDTH, MAX_LEFT_WIDTH))}
+            onResetWidth={setLeftWidth}
+          />
+        )}
       </aside>
       <div className={styles.mainColumn} data-view={view}>
         <StudyToolbar username={username} avatar={avatar} permissions={permissions}
           online={worker.online} loading={loading} provider={worker.provider}
           quota={liveQuota} quotaError={quotaError}
           streak={streak} streakError={streakError} onSignOut={signOut}
-          onOpenConversation={openConversation} onOpenGroup={openGroup} onOpenSettings={() => setView("settings")} onOpenGuide={openGuide}
+          onOpenConversation={openConversation} onOpenGroup={openGroup} onOpenDirectThread={openDirectThread} onOpenSettings={() => setView("settings")} onOpenGuide={openGuide}
           showStreak={view !== "overview"}
+          leadingAction={leftCollapsed ? (
+            <button
+              type="button"
+              className={styles.sidebarExpandButton}
+              aria-label="Mở thanh bên trái"
+              title="Mở thanh bên trái"
+              onClick={() => setLeftCollapsed(false)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+          ) : undefined}
           title={view === "plans" ? "Kế hoạch học tập" : view === "groups" ? "Nhóm học tập" : view === "settings" ? "Cài đặt" : view === "overview" ? "Tổng quan" : view === "study" ? "Trợ giảng LearnStep" : libraryView === "history" ? "Lịch sử học tập" : "Kho tài liệu"}
           subtitle={view === "plans" ? "Đặt mục tiêu, chọn tài liệu và theo dõi tiến độ của bạn." : view === "groups" ? "Thảo luận cùng người học cùng môn." : view === "settings" ? "Tùy chỉnh góc học tập theo cách của bạn." : view === "overview" ? "" : view === "study" ? "Đặt câu hỏi, đọc lời giải và đối chiếu với nguồn." : "Tài liệu và các phiên học được lưu riêng cho bạn."} />
         {notice && (
@@ -862,7 +1065,16 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           onPlans={showPlans} onConversation={openConversation} dueCards={dueCards} onReview={reviewDueCards} />}
         {view === "settings" && <StudySettings preferences={preferences} onChange={updatePreferences} storageAvailable={storageAvailable}
           username={username} avatar={avatar} onAvatarChange={setAvatar} />}
-        {view === "groups" && <StudyGroups userId={userId} username={username} initialGroupId={groupToOpen} onSelectGroup={setGroupToOpen} />}
+        {view === "groups" && (
+          <StudyGroups
+            userId={userId}
+            username={username}
+            initialGroupId={groupToOpen}
+            onSelectGroup={setGroupToOpen}
+            initialDirectThreadId={directThreadToOpen}
+            onSelectDirectThread={setDirectThreadToOpen}
+          />
+        )}
         {plansOpened && <div className="learning-plans-panel" hidden={view !== "plans"}>
           <LearningPlans documents={Array.from(new Map([...documents, ...knowledge].map(doc => [doc.id, doc])).values())}
             onAsk={(ids, topic, subject) => {
@@ -991,157 +1203,267 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                 <button disabled={stopping} onClick={() => void stopChat(worker.activeChat!.id)}>Dừng</button>
               </div>
             )}
-            <div className={styles.chatScroll} ref={chatScroll} data-empty={messages.length === 0}
-              key={conversationId ?? "new"} aria-live="polite" aria-relevant="additions text"
-              onScroll={(event) => {
-                const container = event.currentTarget;
-                followConversation.current = container.scrollHeight - container.clientHeight - container.scrollTop < 72;
-              }}>
-              {!docked && <div className={styles.welcome}>
-                <h2>Bạn muốn học gì hôm nay?</h2>
-              </div>}
-              {messages.map((message, index) => (
-                <article className={styles.message} data-role={message.role} key={message.id}>
-                  <div className={styles.messageLabel}>
-                    <strong>{message.role === "user" ? "Bạn" : "LearnStep"}</strong>
-                    <span>{message.status !== "completed" ? statuses[message.status]
-                      : message.role === "assistant" && message.generation_provider === "deploy" ? "Trả lời qua Deploy"
-                        : message.role === "assistant" && message.generation_provider === "openrouter" ? "Trả lời qua OpenRouter"
-                          : message.role === "assistant" && message.generation_provider === "ollama" && worker.provider === "deploy_with_ollama_fallback" ? "Model cục bộ (Fallback)" : ""}</span>
+            <div className={styles.chatScrollWrap}>
+              <div
+                className={styles.chatScroll}
+                ref={chatScroll}
+                data-empty={messages.length === 0}
+                key={conversationId ?? "new"}
+                aria-live="polite"
+                aria-relevant="additions text"
+                onScroll={(event) => {
+                  const container = event.currentTarget;
+                  const distanceFromBottom = container.scrollHeight - container.clientHeight - container.scrollTop;
+                  followConversation.current = distanceFromBottom < 72;
+                  setShowScrollToBottom(messages.length > 0 && distanceFromBottom > 180);
+                }}
+              >
+                {!docked && (
+                  <div className={styles.welcome}>
+                    <h2>Bạn muốn học gì hôm nay?</h2>
                   </div>
-                  {message.role === "assistant" && (message.thinking_started_at || message.thinking_content || message.status === "generating" ||
-                    (message.status === "completed" && (index === messages.length - 1 || readApproach(message.content)))) &&
-                    <ThinkingProgress status={message.status} started={Boolean(message.thinking_started_at)}
-                      duration={message.thinking_ms} thinking={message.thinking_content} content={message.content} provider={message.generation_provider} />}
-                  {message.role === "assistant"
-                    ? <StreamingAnswer content={message.content} status={message.status}
-                        sources={message.status === "completed" ? message.message_sources : undefined}
-                        webSources={message.status === "completed" ? message.web_sources : undefined}
-                        onOpenSource={(item) => void openSource(item)}
-                        onReveal={index === messages.length - 1 ? followStream : ignoreReveal} />
-                    : <Markdown content={message.content} chatMath />}
-                  {!message.content && message.status === "queued" && <p className={styles.emptyText}>Câu hỏi đã vào hàng đợi…</p>}
-                  {message.status === "completed" && (() => {
-                    const visibleImages = (message.web_sources ?? []).filter(
-                      (item) =>
-                        item.kind === "image" &&
-                        Boolean(item.thumbnail) &&
-                        (WIKIMEDIA_IMAGE_URL.test(item.thumbnail ?? "") || DOCUMENT_FIGURE_URL.test(item.thumbnail ?? "")) &&
-                        !failedImages[item.thumbnail!],
-                    );
-                    if (!visibleImages.length) return null;
-                    return (
-                      <div className={styles.chatImages} aria-label="Ảnh minh họa học tập">
-                        {visibleImages.map((item) => {
-                          const thumbUrl = item.thumbnail!;
-                          const isDocFigure = DOCUMENT_FIGURE_URL.test(thumbUrl);
-                          const internalUrl = safeStudyDocumentUrl(item.url);
-                          const safeUrl = safeExternalUrl(item.url);
-                          const safeLicenseUrl = item.license_url ? safeExternalUrl(item.license_url) : null;
-                          return (
-                            <figure key={`${item.label}-${thumbUrl}`}>
-                              <button
-                                type="button"
-                                className={styles.chatImageButton}
-                                aria-label={`Phóng to ảnh minh họa: ${item.title}`}
-                                onClick={(event) => {
-                                  previewReturnFocus.current = event.currentTarget;
-                                  setPreviewFallback(false);
-                                  setPreviewImage(item);
-                                }}
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={thumbUrl}
-                                  alt={item.title}
-                                  loading="lazy"
-                                  referrerPolicy={isDocFigure ? undefined : "no-referrer"}
-                                  onError={() => {
-                                    setFailedImages((previous) => (previous[thumbUrl] ? previous : { ...previous, [thumbUrl]: true }));
-                                  }}
-                                />
-                              </button>
-                              <figcaption>
-                                {internalUrl ? (
-                                  <Link href={internalUrl}>[{item.label}] {item.title}</Link>
-                                ) : safeUrl ? (
-                                  <a href={safeUrl} target="_blank" rel="noopener noreferrer">[{item.label}] {item.title}</a>
-                                ) : (
-                                  <span>[{item.label}] {item.title}</span>
-                                )}
-                                {(item.creator || item.license_name) && (
-                                  <small>
-                                    {item.creator}
-                                    {item.creator && item.license_name ? " · " : ""}
-                                    {item.license_name && (safeLicenseUrl ? (
-                                      <a href={safeLicenseUrl} target="_blank" rel="noopener noreferrer">{item.license_name}</a>
-                                    ) : item.license_name)}
-                                  </small>
-                                )}
-                              </figcaption>
-                            </figure>
-                          );
-                        })}
+                )}
+                {messages.map((message, index) => {
+                  const failedTurn = message.role === "assistant" && ["failed", "interrupted"].includes(message.status);
+                  const retrySource = failedTurn
+                    ? messages.slice(0, index).reverse().find((item) => item.role === "user")
+                    : undefined;
+                  return (
+                    <article className={styles.message} data-role={message.role} key={message.id}>
+                      <div className={styles.messageLabel}>
+                        <strong>{message.role === "user" ? "Bạn" : "LearnStep"}</strong>
+                        <span>
+                          {message.status !== "completed"
+                            ? statuses[message.status]
+                            : message.role === "assistant" && message.generation_provider === "deploy"
+                              ? "Trả lời qua Deploy"
+                              : message.role === "assistant" && message.generation_provider === "openrouter"
+                                ? "Trả lời qua OpenRouter"
+                                : message.role === "assistant" && message.generation_provider === "ollama" && worker.provider === "deploy_with_ollama_fallback"
+                                  ? "Model cục bộ (Fallback)"
+                                  : ""}
+                        </span>
                       </div>
-                    );
-                  })()}
-                  {message.status === "completed" && (() => {
-                    const docSources = message.message_sources;
-                    const textWebSources = (message.web_sources ?? []).filter(item => item.kind !== "image");
-                    const totalSources = docSources.length + textWebSources.length;
-                    if (!totalSources) return null;
-                    const previewBadges = Array.from(new Set([
-                      ...docSources.map(item => item.document_name.replace(/\.(pdf|docx)$/i, "")),
-                      ...textWebSources.map(item => resolveWebProvider(item)),
-                    ]));
-                    return (
-                      <details className={styles.sourcesFooter}>
-                        <summary className={styles.sourcesSummary}>
-                          <span className={styles.sourcesSummaryTitle}>Nguồn trích dẫn ({totalSources})</span>
-                          <span className={styles.sourcesSummaryBadges}>
-                            {previewBadges.slice(0, 3).map(badge => (
-                              <span key={badge} className={styles.sourceOriginBadge}>{badge}</span>
-                            ))}
-                            {previewBadges.length > 3 && (
-                              <span className={styles.sourceOriginBadge}>+{previewBadges.length - 3}</span>
-                            )}
-                          </span>
-                          <svg className={styles.sourcesChevron} viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6" /></svg>
-                        </summary>
-                        <div className={styles.citations}>
-                          {docSources.map((item) => (
-                            <Link
-                              key={item.id}
-                              data-authority="curriculum"
-                              href={`/study/documents/${item.document_id}?${new URLSearchParams({ chunk: item.chunk_id ?? "00000000-0000-0000-0000-000000000000", ...(conversationId && !temporary ? { conversation: conversationId } : {}) })}`}
+                      {message.role === "assistant" &&
+                        (message.thinking_started_at ||
+                          message.thinking_content ||
+                          message.status === "generating" ||
+                          (message.status === "completed" && (index === messages.length - 1 || readApproach(message.content)))) && (
+                          <ThinkingProgress
+                            status={message.status}
+                            started={Boolean(message.thinking_started_at)}
+                            duration={message.thinking_ms}
+                            thinking={message.thinking_content}
+                            content={message.content}
+                            provider={message.generation_provider}
+                          />
+                        )}
+                      {message.role === "assistant" ? (
+                        <StreamingAnswer
+                          content={message.content}
+                          status={message.status}
+                          sources={message.status === "completed" ? message.message_sources : undefined}
+                          webSources={message.status === "completed" ? message.web_sources : undefined}
+                          onOpenSource={(item) => void openSource(item)}
+                          onReveal={index === messages.length - 1 ? followStream : ignoreReveal}
+                        />
+                      ) : (
+                        <Markdown content={message.content} chatMath />
+                      )}
+                      {!message.content && message.status === "queued" && (
+                        <p className={styles.emptyText}>Câu hỏi đã vào hàng đợi…</p>
+                      )}
+                      {message.status === "completed" &&
+                        (() => {
+                          const visibleImages = (message.web_sources ?? []).filter(
+                            (item) =>
+                              item.kind === "image" &&
+                              Boolean(item.thumbnail) &&
+                              (WIKIMEDIA_IMAGE_URL.test(item.thumbnail ?? "") || DOCUMENT_FIGURE_URL.test(item.thumbnail ?? "")) &&
+                              !failedImages[item.thumbnail!],
+                          );
+                          if (!visibleImages.length) return null;
+                          return (
+                            <div className={styles.chatImages} aria-label="Ảnh minh họa học tập">
+                              {visibleImages.map((item) => {
+                                const thumbUrl = item.thumbnail!;
+                                const isDocFigure = DOCUMENT_FIGURE_URL.test(thumbUrl);
+                                const internalUrl = safeStudyDocumentUrl(item.url);
+                                const safeUrl = safeExternalUrl(item.url);
+                                const safeLicenseUrl = item.license_url ? safeExternalUrl(item.license_url) : null;
+                                return (
+                                  <figure key={`${item.label}-${thumbUrl}`}>
+                                    <button
+                                      type="button"
+                                      className={styles.chatImageButton}
+                                      aria-label={`Phóng to ảnh minh họa: ${item.title}`}
+                                      onClick={(event) => {
+                                        previewReturnFocus.current = event.currentTarget;
+                                        setPreviewFallback(false);
+                                        setPreviewImage(item);
+                                      }}
+                                    >
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img
+                                        src={thumbUrl}
+                                        alt={item.title}
+                                        loading="lazy"
+                                        referrerPolicy={isDocFigure ? undefined : "no-referrer"}
+                                        onError={() => {
+                                          setFailedImages((previous) => (previous[thumbUrl] ? previous : { ...previous, [thumbUrl]: true }));
+                                        }}
+                                      />
+                                    </button>
+                                    <figcaption>
+                                      {internalUrl ? (
+                                        <Link href={internalUrl}>[{item.label}] {item.title}</Link>
+                                      ) : safeUrl ? (
+                                        <a href={safeUrl} target="_blank" rel="noopener noreferrer">[{item.label}] {item.title}</a>
+                                      ) : (
+                                        <span>[{item.label}] {item.title}</span>
+                                      )}
+                                      {(item.creator || item.license_name) && (
+                                        <small>
+                                          {item.creator}
+                                          {item.creator && item.license_name ? " · " : ""}
+                                          {item.license_name &&
+                                            (safeLicenseUrl ? (
+                                              <a href={safeLicenseUrl} target="_blank" rel="noopener noreferrer">
+                                                {item.license_name}
+                                              </a>
+                                            ) : (
+                                              item.license_name
+                                            ))}
+                                        </small>
+                                      )}
+                                    </figcaption>
+                                  </figure>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      {message.status === "completed" &&
+                        (() => {
+                          const docSources = message.message_sources;
+                          const textWebSources = (message.web_sources ?? []).filter((item) => item.kind !== "image");
+                          const totalSources = docSources.length + textWebSources.length;
+                          if (!totalSources) return null;
+                          const previewBadges = Array.from(
+                            new Set([
+                              ...docSources.map((item) => item.document_name.replace(/\.(pdf|docx)$/i, "")),
+                              ...textWebSources.map((item) => resolveWebProvider(item)),
+                            ]),
+                          );
+                          return (
+                            <details className={styles.sourcesFooter}>
+                              <summary className={styles.sourcesSummary}>
+                                <span className={styles.sourcesSummaryTitle}>Nguồn trích dẫn ({totalSources})</span>
+                                <span className={styles.sourcesSummaryBadges}>
+                                  {previewBadges.slice(0, 3).map((badge) => (
+                                    <span key={badge} className={styles.sourceOriginBadge}>{badge}</span>
+                                  ))}
+                                  {previewBadges.length > 3 && (
+                                    <span className={styles.sourceOriginBadge}>+{previewBadges.length - 3}</span>
+                                  )}
+                                </span>
+                                <svg className={styles.sourcesChevron} viewBox="0 0 24 24" aria-hidden="true">
+                                  <path d="m9.5 6 6 6-6 6" />
+                                </svg>
+                              </summary>
+                              <div className={styles.citations}>
+                                {docSources.map((item) => (
+                                  <Link
+                                    key={item.id}
+                                    data-authority="curriculum"
+                                    href={`/study/documents/${item.document_id}?${new URLSearchParams({
+                                      chunk: item.chunk_id ?? "00000000-0000-0000-0000-000000000000",
+                                      ...(conversationId && !temporary ? { conversation: conversationId } : {}),
+                                    })}`}
+                                  >
+                                    <strong>[{item.label}]</strong> {item.document_name} · {location(item)}
+                                  </Link>
+                                ))}
+                                {textWebSources.map((item) => {
+                                  const safeUrl = safeExternalUrl(item.url);
+                                  const provider = resolveWebProvider(item);
+                                  return safeUrl ? (
+                                    <a key={item.label} data-authority="web" href={safeUrl} target="_blank" rel="noopener noreferrer">
+                                      <strong>[{item.label}]</strong> {item.title} · {provider}
+                                    </a>
+                                  ) : (
+                                    <span key={item.label} data-authority="web">
+                                      <strong>[{item.label}]</strong> {item.title} · {provider}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </details>
+                          );
+                        })()}
+                      {failedTurn && (
+                        <div className={styles.failedBanner}>
+                          <p className="inline-error">Lần trả lời này chưa hoàn tất. Bạn có thể gửi lại câu hỏi sau khi kiểm tra kết nối AI.</p>
+                          {retrySource?.content && (
+                            <button
+                              type="button"
+                              className={styles.retryQuestionBtn}
+                              onClick={() => {
+                                setQuestion(retrySource.content);
+                                requestAnimationFrame(() => {
+                                  questionInput.current?.focus();
+                                  questionInput.current?.setSelectionRange(retrySource.content.length, retrySource.content.length);
+                                });
+                              }}
                             >
-                              <strong>[{item.label}]</strong> {item.document_name} · {location(item)}
-                            </Link>
-                          ))}
-                          {textWebSources.map((item) => {
-                            const safeUrl = safeExternalUrl(item.url);
-                            const provider = resolveWebProvider(item);
-                            return safeUrl ? (
-                              <a key={item.label} data-authority="web" href={safeUrl} target="_blank" rel="noopener noreferrer">
-                                <strong>[{item.label}]</strong> {item.title} · {provider}
-                              </a>
-                            ) : (
-                              <span key={item.label} data-authority="web">
-                                <strong>[{item.label}]</strong> {item.title} · {provider}
-                              </span>
-                            );
-                          })}
+                              Thử lại câu hỏi
+                            </button>
+                          )}
                         </div>
-                      </details>
-                    );
-                  })()}
-                  {["failed", "interrupted"].includes(message.status) && <p className="inline-error">Lần trả lời này chưa hoàn tất. Bạn có thể gửi lại câu hỏi sau khi kiểm tra kết nối AI.</p>}
-                  {message.content && <div className={styles.messageTools}>
-                    <button type="button" onClick={() => void copyMessage(message)}>{copiedMessage === message.id ? "Đã sao chép" : "Sao chép"}</button>
-                    {message.role === "user" && <button type="button" onClick={() => { setQuestion(message.content); questionInput.current?.focus(); }}>Dùng lại câu hỏi</button>}
-                  </div>}
-                </article>
-              ))}
+                      )}
+                      {message.content && (
+                        <div className={styles.messageTools}>
+                          <button type="button" onClick={() => void copyMessage(message)}>
+                            {copiedMessage === message.id ? "Đã sao chép" : "Sao chép"}
+                          </button>
+                          {message.role === "user" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuestion(message.content);
+                                questionInput.current?.focus();
+                              }}
+                            >
+                              Dùng lại câu hỏi
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+              {showScrollToBottom && (
+                <button
+                  type="button"
+                  className={styles.scrollBottomButton}
+                  aria-label="Cuộn xuống tin nhắn mới nhất"
+                  onClick={() => {
+                    followConversation.current = true;
+                    setShowScrollToBottom(false);
+                    chatScroll.current?.scrollTo({
+                      top: chatScroll.current.scrollHeight,
+                      behavior: "smooth",
+                    });
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 5v14" />
+                    <path d="m19 12-7 7-7-7" />
+                  </svg>
+                  Cuộn xuống mới nhất
+                </button>
+              )}
             </div>
             <form ref={composer} className={styles.composer} onSubmit={send}>
               <label className="sr-only" htmlFor="question">Câu hỏi của bạn</label>
@@ -1196,10 +1518,47 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                       event.currentTarget.form?.requestSubmit();
                     }
                   }} />
-                {questionImage && <div className={styles.questionAttachment}>
-                  <span>{questionImage.file.name || "Ảnh từ clipboard"} · Lưu vào kho cá nhân khi gửi</span>
-                  <button type="button" disabled={busy} onClick={() => setQuestionImage(null)}>Bỏ ảnh</button>
-                </div>}
+                {questionImage && (
+                  <div className={styles.questionAttachment}>
+                    {questionImagePreview && (
+                      <button
+                        type="button"
+                        className={styles.questionThumbBtn}
+                        aria-label="Phóng to ảnh đề bài đính kèm"
+                        onClick={(event) => {
+                          previewReturnFocus.current = event.currentTarget;
+                          setPreviewFallback(false);
+                          setPreviewImage({
+                            label: "Ảnh đính kèm",
+                            title: questionImage.file.name || "Ảnh đề bài",
+                            url: "",
+                            thumbnail: questionImagePreview,
+                            kind: "image",
+                          });
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          className={styles.questionThumb}
+                          src={questionImagePreview}
+                          alt={questionImage.file.name || "Ảnh đề bài"}
+                        />
+                      </button>
+                    )}
+                    <div className={styles.questionAttachmentMeta}>
+                      <strong>{questionImage.file.name || "Ảnh từ clipboard"}</strong>
+                      <small>{Math.max(1, Math.round(questionImage.file.size / 1024))} KB · Lưu vào kho cá nhân khi gửi</small>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.removeAttachmentBtn}
+                      disabled={busy}
+                      onClick={() => setQuestionImage(null)}
+                    >
+                      Bỏ ảnh
+                    </button>
+                  </div>
+                )}
               </ChatPromptBox>
               <div className={styles.composerFooter} id="composer-hint">
                 <span>{loading ? "Đang kết nối…" : !worker.online
@@ -1237,27 +1596,64 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             aria-label="Studio học tập"
           >
             {view === "study" && studioOpen && (
-              <StudyStudio
-                conversationId={conversationId}
-                temporary={temporary}
-                selectedDocuments={selected}
-                chatSubject={chatSubject}
-                defaultTopic={studioDefaultTopic}
-                workerOnline={worker.online}
-                quotaBlocked={quotaBlocked}
-                onQuotaChanged={() => void refreshQuota()}
-                onCollapse={() => {
-                  setRightPanel(null);
-                  setTab("chat");
-                }}
-              />
+              <>
+                <ResizeHandle
+                  side="right"
+                  value={rightWidth}
+                  min={MIN_RIGHT_WIDTH}
+                  max={MAX_RIGHT_WIDTH}
+                  defaultWidth={DEFAULT_RIGHT_WIDTH}
+                  active={resizingSide === "right"}
+                  onStartResize={(clientX) => startSidebarResize("right", clientX)}
+                  onStepWidth={(delta) => setRightWidth((w) => clampSidebarWidth(w + delta, MIN_RIGHT_WIDTH, MAX_RIGHT_WIDTH))}
+                  onResetWidth={setRightWidth}
+                />
+                <StudyStudio
+                  conversationId={conversationId}
+                  temporary={temporary}
+                  selectedDocuments={selected}
+                  chatSubject={chatSubject}
+                  defaultTopic={studioDefaultTopic}
+                  workerOnline={worker.online}
+                  quotaBlocked={quotaBlocked}
+                  onQuotaChanged={() => void refreshQuota()}
+                  onCollapse={() => {
+                    setRightPanel(null);
+                    setTab("chat");
+                  }}
+                />
+              </>
             )}
           </aside>
           <aside id="panel-sources" className={styles.sourcePanel} aria-label="Nguồn tham khảo"
             onKeyDown={(event) => { if (event.key === "Escape") closeSources(); }}>
+            {view === "study" && sourcesOpen && (
+              <ResizeHandle
+                side="right"
+                value={rightWidth}
+                min={MIN_RIGHT_WIDTH}
+                max={MAX_RIGHT_WIDTH}
+                defaultWidth={DEFAULT_RIGHT_WIDTH}
+                active={resizingSide === "right"}
+                onStartResize={(clientX) => startSidebarResize("right", clientX)}
+                onStepWidth={(delta) => setRightWidth((w) => clampSidebarWidth(w + delta, MIN_RIGHT_WIDTH, MAX_RIGHT_WIDTH))}
+                onResetWidth={setRightWidth}
+              />
+            )}
             <div className={styles.sourceHeading}>
               <h2 ref={sourceHeading} tabIndex={-1}>Nguồn tham khảo</h2>
-              <button className={styles.quietButton} onClick={closeSources}>Đóng</button>
+              <button
+                type="button"
+                className={styles.sidebarCollapseButton}
+                aria-label="Thu gọn nguồn tham khảo"
+                title="Thu gọn nguồn tham khảo"
+                onClick={closeSources}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M15 4v16" />
+                </svg>
+              </button>
             </div>
             <div className={styles.sourceScroll}>
               {sourceBusy ? <p className={styles.emptyText} role="status">Đang mở nguồn…</p>
@@ -1290,6 +1686,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         const internalUrl = safeStudyDocumentUrl(previewImage.url);
         const safeUrl = safeExternalUrl(previewImage.url);
         const safeLicenseUrl = previewImage.license_url ? safeExternalUrl(previewImage.license_url) : null;
+        const isLocalBlob = Boolean(previewImage.thumbnail?.startsWith("blob:"));
         const isDocFigure = Boolean(previewImage.thumbnail && DOCUMENT_FIGURE_URL.test(previewImage.thumbnail));
         return (
           <div
@@ -1318,9 +1715,9 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                 <img
                   src={previewFallback || !previewImage.thumbnail ? previewImage.thumbnail : highResWikimediaUrl(previewImage.thumbnail)}
                   alt={previewImage.title}
-                  referrerPolicy={isDocFigure ? undefined : "no-referrer"}
+                  referrerPolicy={isDocFigure || isLocalBlob ? undefined : "no-referrer"}
                   onError={() => {
-                    if (previewImage.thumbnail) {
+                    if (previewImage.thumbnail && !isLocalBlob) {
                       const hdUrl = highResWikimediaUrl(previewImage.thumbnail);
                       if (!previewFallback && hdUrl !== previewImage.thumbnail) {
                         setPreviewFallback(true);
