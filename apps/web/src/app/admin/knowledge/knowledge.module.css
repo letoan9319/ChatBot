@@ -1,5 +1,5 @@
 .shell {
-  min-height: 100dvh;
+  min-height: var(--app-dvh);
   background: var(--surface-alt);
 }
 

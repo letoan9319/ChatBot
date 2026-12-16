@@ -69,11 +69,9 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
       <div className={styles.pageHeading}><h1 id="study-workspace-heading" tabIndex={-1}>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>
       <div className={styles.toolbarActions}>
         <button type="button" className={styles.statusButton} id="toolbar-status"
-          aria-label={`Trạng thái trợ giảng: ${status}`} aria-expanded={panel === "status"}
+          title={status} aria-label={`Trạng thái trợ giảng: ${status}`} aria-expanded={panel === "status"}
           aria-controls="toolbar-status-panel" onClick={() => toggle("status")}>
           <span className={styles.statusDot} data-online={online && !loading} aria-hidden="true" />
-          <span className={styles.statusLabel}>{status}</span>
-          <span className={styles.statusShort} aria-hidden="true">AI</span>
         </button>
         <AiQuotaBar
           variant="toolbar"

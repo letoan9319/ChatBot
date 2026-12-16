@@ -1,12 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { resolveUserPermissions } from "@/core/roles";
+import type { AiQuota } from "@/core/types";
 import { StudyToolbar } from "./study-toolbar";
 
 const noop = () => {};
 const noopAsync = async () => {};
 
-function renderToolbar(roles: string[]) {
+function renderToolbar(roles: string[], quota: AiQuota | null = null) {
   return renderToStaticMarkup(
     <StudyToolbar
       username="minh_anh"
@@ -14,7 +15,8 @@ function renderToolbar(roles: string[]) {
       permissions={resolveUserPermissions(roles)}
       online
       loading={false}
-      provider="ollama"
+      provider="deploy_with_ollama_fallback"
+      quota={quota}
       streak={null}
       streakError=""
       title="Tổng quan"
@@ -54,5 +56,28 @@ describe("StudyToolbar role gating", () => {
     expect(html).toContain("Bảng điều khiển quản trị");
     expect(html).toContain('href="/admin/knowledge"');
     expect(html).toContain("Quản lý tài liệu chung");
+  });
+
+  it("renders status dot without label text and shows only 5h and daily quota details", () => {
+    const sampleQuota: AiQuota = {
+      exempt: false,
+      limited: false,
+      blocked_by: null,
+      retry_after_seconds: 0,
+      timezone: "Asia/Ho_Chi_Minh",
+      burst: { used: 0, limit: 1, remaining: 1, window_seconds: 5, reset_at: null },
+      window_5h: { used: 2, limit: 50, remaining: 48, window_seconds: 18000, reset_at: "2026-12-16T15:00:00Z" },
+      daily: { used: 4, limit: 100, remaining: 96, reset_at: "2026-12-16T17:00:00Z" },
+    };
+    const html = renderToolbar([], sampleQuota);
+    const statusButton = html.match(/<button[^>]*id="toolbar-status"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(statusButton).toContain('title="AI sẵn sàng"');
+    expect(statusButton).toContain('aria-label="Trạng thái trợ giảng: AI sẵn sàng"');
+    expect(statusButton).not.toContain("AI sẵn sàng<");
+    expect(statusButton).not.toContain(">AI<");
+
+    expect(html).toContain("Chu kỳ 5 giờ");
+    expect(html).toContain("Hôm nay (giờ Việt Nam)");
+    expect(html).not.toContain("Nhịp gửi (1 lượt / 5 giây)");
   });
 });

@@ -2,6 +2,9 @@
 
 :root {
   color-scheme: light;
+  --app-scale: 0.75;
+  --app-dvh: calc(100dvh / var(--app-scale));
+  --app-vw: calc(100vw / var(--app-scale));
   --primary: #58cc02;
   --primary-hover: #67d719;
   --primary-edge: #367c00;
@@ -115,6 +118,7 @@
   box-sizing: border-box;
 }
 html {
+  zoom: var(--app-scale);
   scroll-behavior: smooth;
   scroll-padding-top: 24px;
 }
@@ -953,7 +957,7 @@ label {
 
 /* Authentication and initial setup */
 .auth-shell {
-  min-height: 100dvh;
+  min-height: var(--app-dvh);
   display: flex;
   flex-direction: column;
   align-items: center;

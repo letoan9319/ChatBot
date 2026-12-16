@@ -135,7 +135,7 @@ export function AiQuotaBar({
             ? `Hết lượt 5h · mở lại sau ${formatRemainingTime(live.retry_after_seconds)}`
             : live.blocked_by === "daily"
               ? `Hết lượt ngày · làm mới lúc ${formatResetClock(live.daily.reset_at)}`
-              : "1 lượt/5s · reset 00:00 VN";
+              : "Làm mới 00:00 giờ VN";
 
     return (
       <div
@@ -169,7 +169,6 @@ export function AiQuotaBar({
     );
   }
 
-  const burstWait = live ? secondsUntilReset(live.burst.reset_at, effectiveNow) : 0;
   const w5hWait = live ? secondsUntilReset(live.window_5h.reset_at, effectiveNow) : 0;
   const dailyWait = live ? secondsUntilReset(live.daily.reset_at, effectiveNow) : 0;
   const badgeText = !live
@@ -190,25 +189,6 @@ export function AiQuotaBar({
     )
   ) : (
     <div className={styles.rows}>
-      <div className={styles.row}>
-        <div className={styles.rowHead}>
-          <span>Nhịp gửi (1 lượt / 5 giây)</span>
-          <strong>
-            {live.exempt
-              ? "Miễn trừ"
-              : burstWait > 0
-                ? `Đợi ${formatRemainingTime(burstWait)}`
-                : "Sẵn sàng"}
-          </strong>
-        </div>
-        <QuotaMeter
-          value={live.exempt ? 0 : burstWait > 0 ? 1 : 0}
-          max={1}
-          severity={live.exempt ? "exempt" : burstWait > 0 ? "critical" : "normal"}
-          label="Giới hạn nhịp gửi 5 giây"
-        />
-      </div>
-
       <div className={styles.row}>
         <div className={styles.rowHead}>
           <span>Chu kỳ 5 giờ</span>

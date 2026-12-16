@@ -1,4 +1,4 @@
-.reader { min-height: 100dvh; background: var(--surface-alt); }
+.reader { min-height: var(--app-dvh); background: var(--surface-alt); }
 .reader > header { display: flex; align-items: center; justify-content: space-between; padding: 18px clamp(20px, 5vw, 64px); border-bottom: 1px solid var(--line); background: var(--surface); }
 .inner { max-width: 1000px; margin: 0 auto; padding: 24px 20px 64px; }
 .back { display: inline-flex; align-items: center; min-height: 38px; margin-bottom: 16px; color: var(--primary-edge); font-size: 13px; font-weight: 700; }
@@ -14,9 +14,9 @@
 .ocr { margin-bottom: 20px; padding: clamp(20px, 4vw, 36px); border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .ocrToggle { min-height: 40px; padding: 8px 14px; border: 1px solid var(--primary-edge); border-radius: 10px; background: var(--primary-soft); color: var(--primary-edge); font-size: 14px; font-weight: 700; cursor: pointer; }
 .ocrToggle:disabled { cursor: wait; opacity: .7; }
-.ocrContent { max-height: 75vh; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); overflow: auto; overflow-wrap: anywhere; }
+.ocrContent { max-height: calc(var(--app-dvh) * 0.75); margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); overflow: auto; overflow-wrap: anywhere; }
 .ocrContent :global(.markdown) { font-size: 15px; line-height: 1.9; }
 
-.pdf { display: block; width: 100%; min-height: min(72vh, 900px); margin-bottom: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.pdf { display: block; width: 100%; min-height: min(calc(var(--app-dvh) * 0.72), 900px); margin-bottom: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .imageFrame { margin: 0 0 20px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); text-align: center; }
 .imagePreview { display: block; max-width: 100%; max-height: min(72vh, 900px); margin: 0 auto; border-radius: 10px; object-fit: contain; }

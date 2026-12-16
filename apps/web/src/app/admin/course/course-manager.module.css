@@ -31,7 +31,7 @@
   background: var(--surface);
   padding: 16px;
 }
-.outline { display: grid; gap: 14px; max-height: calc(100dvh - 120px); overflow: auto; position: sticky; top: 16px; }
+.outline { display: grid; gap: 14px; max-height: calc(var(--app-dvh) - 120px); overflow: auto; position: sticky; top: 16px; }
 .outline h2 { margin: 0 0 6px; font-size: .95rem; font-weight: 750; }
 .outline ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .outline li button { display: grid; gap: 4px; width: 100%; text-align: left; font-weight: 600; }

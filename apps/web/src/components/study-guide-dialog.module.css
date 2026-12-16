@@ -3,7 +3,7 @@
   inset: 0;
   width: min(900px, calc(100% - 32px));
   max-width: none;
-  max-height: calc(100dvh - 32px);
+  max-height: calc(var(--app-dvh) - 32px);
   margin: auto;
   padding: 0;
   overflow: auto;
@@ -16,7 +16,7 @@
 }
 .dialog[data-mode="welcome"] { width: min(580px, calc(100% - 32px)); }
 .dialog::backdrop { background: rgb(15 22 11 / 60%); }
-.frame { display: flex; flex-direction: column; max-height: calc(100dvh - 34px); }
+.frame { display: flex; flex-direction: column; max-height: calc(var(--app-dvh) - 34px); }
 .header, .footer {
   display: flex;
   align-items: center;
@@ -32,7 +32,7 @@
 .welcomeBody { min-height: 0; padding: 18px 22px; overflow: auto; }
 .welcomeBody p { margin: 12px 0 0; line-height: 1.6; }
 .illustration { display: block; width: 100%; height: auto; object-fit: contain; }
-.welcomeBody .illustration { width: min(100%, 300px); max-height: min(200px, 31dvh); margin-inline: auto; }
+.welcomeBody .illustration { width: min(100%, 300px); max-height: min(200px, calc(var(--app-dvh) * 0.31)); margin-inline: auto; }
 .tryNext { padding: 10px 13px; border-radius: 10px; background: var(--surface-alt); color: var(--muted); }
 .footer { border-top: 1px solid var(--line); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }

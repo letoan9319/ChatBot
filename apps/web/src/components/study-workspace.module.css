@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  height: 100dvh;
+  height: var(--app-dvh);
   min-width: 0;
   overflow: hidden;
   background: var(--surface-alt);
@@ -98,7 +98,18 @@
   white-space: nowrap;
 }
 .guideButton:hover { background: var(--surface-alt); }
-.statusButton, .streakButton, .accountButton {
+.statusButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--muted);
+}
+.streakButton, .accountButton {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -109,10 +120,8 @@
   font-size: 12px;
   font-weight: 700;
 }
-.statusButton { color: var(--muted); }
-.statusShort { display: none; }
-.statusDot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--control-line); }
-.statusDot[data-online="true"] { background: var(--primary); }
+.statusDot { width: 10px; height: 10px; flex-shrink: 0; border-radius: 50%; background: var(--control-line); box-shadow: 0 0 0 3px var(--surface-alt); }
+.statusDot[data-online="true"] { background: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
 .streakButton { gap: 5px; color: var(--text); font-variant-numeric: tabular-nums; }
 .streakButton strong { font-size: 16px; }
 .streakUnit { color: var(--muted); font-weight: 500; }
@@ -135,8 +144,8 @@
   position: absolute;
   top: calc(100% + 8px);
   right: 16px;
-  width: min(360px, calc(100vw - 24px));
-  max-height: calc(100dvh - 88px);
+  width: min(360px, calc(var(--app-vw) - 24px));
+  max-height: calc(var(--app-dvh) - 88px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 18px;
@@ -150,7 +159,7 @@
 .popover p { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .popover > button { margin-top: 12px; }
 .actionPanel {
-  width: min(17.5rem, calc(100vw - 24px));
+  width: min(17.5rem, calc(var(--app-vw) - 24px));
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: 14px;
@@ -222,7 +231,7 @@
 .menuAction:disabled { opacity: 0.55; }
 .menuDivider { margin: 4px 8px; border: 0; border-top: 1px solid var(--line); }
 .menuMeta { margin-inline-start: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.streakPopover { width: min(660px, calc(100vw - 24px)); padding: 0; }
+.streakPopover { width: min(660px, calc(var(--app-vw) - 24px)); padding: 0; }
 .streakPopover :global(.study-streak) { width: 100%; max-width: none; margin: 0; padding: 16px; border: 0; background: transparent; }
 .notice {
   display: flex;
@@ -432,7 +441,7 @@
 .documentMenu[open] > summary { background: var(--primary-soft); }
 .documentMenuPanel {
   position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 8;
-  width: min(17.5rem, 76vw);
+  width: min(17.5rem, calc(var(--app-vw) * 0.76));
 }
 .messageTools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .messageTools button { min-height: 28px; padding: 3px 6px; border-radius: 6px; color: var(--muted); font-size: 11px; }
@@ -491,8 +500,6 @@
   .topbar { padding-inline: 24px; }
   .pageHeading h1 { font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pageHeading p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
-  .statusLabel { display: none; }
-  .statusShort { display: inline; }
   .contentGrid, .contentGrid[data-sources-open="true"] { grid-template-columns: 240px minmax(0, 1fr); }
   .contentGrid[data-sources-open="true"] .chatPanel { display: none; }
   .sourcePanel { grid-column: 2; }
@@ -552,9 +559,6 @@
     padding: 8px 12px;
   }
   .pageHeading { flex-basis: 100%; }
-  .statusLabel { display: none; }
-  .statusShort { display: inline; }
-  .statusButton { min-width: 28px; padding: 4px; }
   .toolbarActions { gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
   .avatar { width: 30px; height: 30px; }
   .sessionTitle h2 { font-size: 15px; }
@@ -732,7 +736,7 @@
   display: flex;
   flex-direction: column;
   width: min(880px, 100%);
-  max-height: calc(100dvh - 40px);
+  max-height: calc(var(--app-dvh) - 40px);
   overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
@@ -770,7 +774,7 @@
   width: auto;
   height: auto;
   max-width: 100%;
-  max-height: min(68dvh, 640px);
+  max-height: min(calc(var(--app-dvh) * 0.68), 640px);
   object-fit: contain;
   padding: 8px;
   border: 1px solid var(--line);
@@ -806,7 +810,7 @@
     padding: 10px;
   }
   .lightboxDialog {
-    max-height: calc(100dvh - 20px);
+    max-height: calc(var(--app-dvh) - 20px);
     border-radius: 14px;
   }
   .lightboxHeader,
@@ -817,6 +821,6 @@
     padding: 10px;
   }
   .lightboxStage img {
-    max-height: 60dvh;
+    max-height: calc(var(--app-dvh) * 0.6);
   }
 }

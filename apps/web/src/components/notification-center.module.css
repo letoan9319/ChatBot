@@ -10,7 +10,7 @@
   40%, 80% { transform: rotate(10deg); }
 }
 .badge { position: absolute; top: -5px; right: -6px; display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border: 2px solid var(--surface); border-radius: 999px; background: var(--primary-edge); color: var(--surface); font-size: 9px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
-.panel { position: absolute; top: calc(100% + 14px); right: 0; z-index: 60; display: flex; flex-direction: column; width: min(390px, calc(100vw - 24px)); max-height: min(600px, calc(100dvh - 100px)); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 16%); outline: none; }
+.panel { position: absolute; top: calc(100% + 14px); right: 0; z-index: 60; display: flex; flex-direction: column; width: min(390px, calc(var(--app-vw) - 24px)); max-height: min(600px, calc(var(--app-dvh) - 100px)); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 16%); outline: none; }
 .heading { display: flex; flex-shrink: 0; align-items: start; justify-content: space-between; gap: 12px; padding: 19px 20px 16px; border-bottom: 1px solid var(--line); }
 .heading h2 { margin: 0; font-size: 18px; font-weight: 800; }
 .heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
@@ -39,4 +39,4 @@
 .error button { min-height: 28px; margin-top: 3px; text-decoration: underline; font-weight: 800; }
 .root button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 @media (hover: hover) and (pointer: fine) { .trigger:hover, .close:hover { background: var(--surface-alt); } .item:hover { background: var(--neutral-hover); } }
-@media (max-width: 760px) { .panel { position: fixed; top: var(--notification-panel-top, 76px); right: 12px; max-height: calc(100dvh - var(--notification-panel-top, 76px) - 24px); } .trigger { width: 34px; height: 34px; border-radius: 10px; } }
+@media (max-width: 760px) { .panel { position: fixed; top: var(--notification-panel-top, 76px); right: 12px; max-height: calc(var(--app-dvh) - var(--notification-panel-top, 76px) - 24px); } .trigger { width: 34px; height: 34px; border-radius: 10px; } }

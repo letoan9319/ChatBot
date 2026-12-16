@@ -11,7 +11,7 @@
   display: grid;
   gap: 16px;
   width: min(100%, 48rem);
-  max-height: calc(100dvh - 32px);
+  max-height: calc(var(--app-dvh) - 32px);
   overflow: auto;
   padding: clamp(18px, 3vw, 28px);
   border: 1px solid var(--line);
