@@ -16,6 +16,7 @@ describe("StudyGroups UI & helpers", () => {
     expect(html).toContain("Tạo nhóm");
     expect(html).toContain("Tìm nhóm học");
     expect(html).toContain("Bài khó cũng dễ hơn khi có bạn học");
+    expect(html).toContain("/stickers/steppy/static/book-peek.webp");
   });
 
   it("opens Nhắn riêng mode directly when initialDirectThreadId is supplied", () => {
@@ -30,6 +31,7 @@ describe("StudyGroups UI & helpers", () => {
     expect(html).toContain('aria-selected="true">Nhắn riêng</button>');
     expect(html).toContain("Tìm bạn học theo username");
     expect(html).toContain("Trao đổi riêng 1-1 với bạn học");
+    expect(html).toContain("/stickers/steppy/static/hello.webp");
   });
 
   it("formats reply and pin snippets cleanly for revoked, sticker, image, and text messages", () => {
@@ -40,6 +42,12 @@ describe("StudyGroups UI & helpers", () => {
     expect(
       snippetForMessage({ content: "", sticker_id: "hello" }),
     ).toContain("[Nhãn dán:");
+    expect(
+      snippetForMessage({ content: "", sticker_id: "wave" }),
+    ).toBe("[Nhãn dán: Vẫy chào]");
+    expect(
+      snippetForMessage({ content: "", sticker_id: "deadline" }),
+    ).toBe("[Nhãn dán: Chạy deadline]");
 
     expect(
       snippetForMessage({ content: " ", has_image: true }),

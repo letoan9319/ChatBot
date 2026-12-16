@@ -62,7 +62,8 @@
 .mascot {
   grid-area: mascot;
   place-self: center end;
-  width: min(100%, 216px);
+  width: min(100%, 172px);
+  image-rendering: auto;
 }
 
 .primary, .secondary {

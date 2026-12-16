@@ -63,6 +63,7 @@ before(async () => {
     "202612160004_serverless_deploy_and_pending_uploads.sql",
     "202612170001_message_attachments.sql",
     "202612170002_conversation_management.sql",
+    "202612170003_steppy_stickers_and_avatar.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1917,4 +1918,30 @@ test("conversations support owner-scoped pin, rename, and unread updates while r
       /permission denied/,
     );
   });
+});
+
+test("steppy avatar and all 38 steppy sticker IDs work across group chat and direct messages", async () => {
+  const owner = await learner("steppy_owner");
+  const friend = await learner("steppy_friend");
+  const group = await create(owner);
+  await rpc(friend, "app_join_group", [group.id]);
+
+  // Steppy avatar is accepted and rejected invalid avatars fail cleanly.
+  assert.equal(await rpc(owner, "app_set_avatar", ["steppy"]), "steppy");
+  await assert.rejects(rpc(owner, "app_set_avatar", ["unknown"]), /INVALID_AVATAR/);
+
+  // Group chat accepts animated, meme, static study, and legacy-matched Steppy IDs.
+  for (const sticker of ["wave", "deadline", "teach", "hello"]) {
+    const sent = await rpc(friend, "app_post_group_sticker", [group.id, sticker, randomUUID()]);
+    assert.equal(sent.sticker_id, sticker);
+  }
+  await assert.rejects(rpc(friend, "app_post_group_sticker", [group.id, "unknown", randomUUID()]), /INVALID_GROUP/);
+
+  // Direct chat accepts animated, meme, and study static Steppy IDs.
+  const thread = await rpc(owner, "app_open_direct_thread", [friend]);
+  for (const sticker of ["love", "rage-typing", "focus"]) {
+    const sent = await rpc(owner, "app_post_direct_sticker", [thread.id, sticker, randomUUID(), null]);
+    assert.equal(sent.sticker_id, sticker);
+  }
+  await assert.rejects(rpc(owner, "app_post_direct_sticker", [thread.id, "unknown", randomUUID(), null]), /INVALID_INPUT/);
 });

@@ -1,9 +1,9 @@
 .rail {
-  --robot-size: 48px;
+  --robot-size: 56px;
   --robot-center: calc(var(--robot-size) / 2);
   position: relative;
   width: min(100%, 820px);
-  height: 76px;
+  height: 82px;
   margin: -6px auto 4px;
   overflow: hidden;
   pointer-events: none;
@@ -19,11 +19,14 @@
   width: var(--robot-size);
   height: var(--robot-size);
   object-fit: contain;
+  image-rendering: auto;
+}
+.robot[data-pixel="true"] {
   image-rendering: pixelated;
 }
 @media (max-width: 560px), (max-height: 520px) {
   .rail {
-    --robot-size: 38px;
-    height: 60px;
+    --robot-size: 44px;
+    height: 64px;
   }
 }

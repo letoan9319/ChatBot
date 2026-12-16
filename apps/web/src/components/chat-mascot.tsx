@@ -1,13 +1,21 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./chat-mascot.module.css";
 
 type Point = { x: number; y: number };
 const flightActions = ["glide", "dash", "dive"] as const;
 const actions = [...flightActions, "hover", "greet"] as const;
 type Action = (typeof actions)[number];
+
+const steppyActionArt: Record<Action, { src: string; pixel: boolean }> = {
+  greet: { src: "/stickers/steppy/wave.gif", pixel: true },
+  hover: { src: "/stickers/steppy/cheer.gif", pixel: true },
+  glide: { src: "/stickers/steppy/dance.gif", pixel: true },
+  dive: { src: "/stickers/steppy/peek.gif", pixel: true },
+  dash: { src: "/stickers/steppy/static/streak.webp", pixel: false },
+};
 
 function frame({ x, y }: Point, tilt = 0) {
   return { transform: `translate(${x * 100}%, ${y * 100}%) rotate(${tilt}deg)` };
@@ -46,6 +54,8 @@ function maneuver(action: Action, current: Point, width: number) {
 export function ChatMascot({ docked, sending }: { docked: boolean; sending: boolean }) {
   const track = useRef<HTMLDivElement>(null);
   const visible = !docked && !sending;
+  const [action, setAction] = useState<Action>("greet");
+  const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
     const element = track.current;
@@ -57,13 +67,14 @@ export function ChatMascot({ docked, sending }: { docked: boolean; sending: bool
     let animation: Animation | undefined;
 
     function fly(trackElement: HTMLDivElement) {
-      const choices = previous ? remaining.filter((action) => action !== previous) : flightActions;
-      const action = choices[Math.floor(Math.random() * choices.length)];
-      remaining = remaining.filter((candidate) => candidate !== action);
+      const choices = previous ? remaining.filter((item) => item !== previous) : flightActions;
+      const nextAction = choices[Math.floor(Math.random() * choices.length)];
+      remaining = remaining.filter((candidate) => candidate !== nextAction);
       if (remaining.length === 0) remaining = actions;
-      const { next, frames, duration } = maneuver(action, current, trackElement.offsetWidth);
-      previous = action;
+      const { next, frames, duration } = maneuver(nextAction, current, trackElement.offsetWidth);
+      previous = nextAction;
       current = next;
+      setAction(nextAction);
       const flight = trackElement.animate(frames, { duration, easing: "ease-in-out", fill: "forwards" });
       animation = flight;
       flight.onfinish = () => {
@@ -75,6 +86,7 @@ export function ChatMascot({ docked, sending }: { docked: boolean; sending: bool
     }
 
     function syncMotion() {
+      setReducedMotion(preference.matches);
       if (preference.matches) animation?.pause();
       else if (animation) animation.play();
       else if (element) fly(element);
@@ -94,11 +106,22 @@ export function ChatMascot({ docked, sending }: { docked: boolean; sending: bool
 
   if (docked) return null;
 
+  const art = reducedMotion
+    ? { src: "/stickers/steppy/static/hello.webp", pixel: false }
+    : steppyActionArt[action];
+
   return (
     <div className={styles.rail} aria-hidden="true">
       {visible && <div className={styles.track} ref={track}>
-        <Image className={styles.robot} src="/illustrations/chat-robot.webp"
-          width={48} height={48} alt="" unoptimized />
+        <Image
+          className={styles.robot}
+          data-pixel={art.pixel || undefined}
+          src={art.src}
+          width={56}
+          height={56}
+          alt=""
+          unoptimized
+        />
       </div>}
     </div>
   );

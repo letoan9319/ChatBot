@@ -69,8 +69,21 @@ export function StudyOverview({ username, documents, conversations, streak, stre
                 <button className={styles.secondary} onClick={onLibrary}>Mở kho tài liệu</button>
               </>}
             </div>
-            <Image className={`${styles.illustration} ${styles.mascot}`}
-              src="/illustrations/study-frog.webp" alt="" width={432} height={314} loading="eager" unoptimized />
+            <Image
+              className={`${styles.illustration} ${styles.mascot}`}
+              src={
+                streak?.today_completed
+                  ? "/stickers/steppy/static/streak.webp"
+                  : dueCards && dueCards > 0
+                    ? "/stickers/steppy/static/practice.webp"
+                    : "/stickers/steppy/static/teach.webp"
+              }
+              alt=""
+              width={220}
+              height={220}
+              loading="eager"
+              unoptimized
+            />
           </section>
 
           <div className={styles.metrics} aria-busy={loading}>

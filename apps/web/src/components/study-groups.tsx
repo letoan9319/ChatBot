@@ -4,7 +4,18 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import Image from "next/image";
 import type { FormEvent } from "react";
 import { groupReactionOptions, type GroupReaction, type GroupReactionSummary } from "@/core/group-reactions";
-import { stickerIds, stickerLabels, type AvatarId, type StickerId } from "@/core/pixel-packs";
+import {
+  getStickerSrc,
+  isStickerId,
+  stickerCatalog,
+  stickerLabels,
+  stickerPackIds,
+  stickerPackLabels,
+  stickersByPack,
+  type AvatarId,
+  type StickerId,
+  type StickerPackId,
+} from "@/core/pixel-packs";
 import { PixelAvatar } from "./pixel-avatar";
 import { PixelNavigationIcon, SidebarIcon } from "./sidebar-icon";
 import { normalizeSearch } from "@/core/document-catalog";
@@ -418,6 +429,9 @@ export function StudyGroups({
   const [mentionState, setMentionState] = useState<{ start: number; query: string } | null>(null);
 
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [stickerPack, setStickerPack] = useState<StickerPackId>("animated");
+  const [previewSticker, setPreviewSticker] = useState<StickerId | null>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [reactionMenu, setReactionMenu] = useState<string | null>(null);
   const [reacting, setReacting] = useState(false);
   const reactionPending = useRef(false);
@@ -490,6 +504,15 @@ export function StudyGroups({
       mutationControllers.current.clear();
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setPrefersReducedMotion(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
   }, []);
 
   useEffect(() => {
@@ -1884,7 +1907,7 @@ export function StudyGroups({
                                 </div>
                               ) : (
                                 <div className={styles.bubbleShell}>
-                                  {message.sticker_id && stickerIds.includes(message.sticker_id) ? (
+                                  {message.sticker_id && isStickerId(message.sticker_id) ? (
                                     <div className={styles.stickerWrap}>
                                       {message.reply_to && (
                                         <button
@@ -1898,7 +1921,8 @@ export function StudyGroups({
                                       )}
                                       <Image
                                         className={styles.stickerMessage}
-                                        src={`/stickers/${message.sticker_id}.webp`}
+                                        data-pixel={Boolean(stickerCatalog[message.sticker_id].animated) || undefined}
+                                        src={getStickerSrc(message.sticker_id, !prefersReducedMotion)}
                                         width={128}
                                         height={128}
                                         alt={stickerLabels[message.sticker_id]}
@@ -2294,23 +2318,66 @@ export function StudyGroups({
                     onKeyDown={(event) => {
                       if (event.key === "Escape") {
                         setEmojiOpen(false);
+                        setPreviewSticker(null);
                         composer.current?.focus();
                       }
                     }}
                   >
-                    <div className={styles.stickerGrid} role="group" aria-label="Sticker LearnStep">
-                      {stickerIds.map((sticker) => (
+                    <div className={styles.stickerTabs} role="tablist" aria-label="Bộ nhãn dán Steppy">
+                      {stickerPackIds.map((pack) => (
                         <button
+                          key={pack}
                           type="button"
-                          key={sticker}
-                          disabled={sending}
-                          title={stickerLabels[sticker]}
-                          aria-label={`Gửi sticker: ${stickerLabels[sticker]}`}
-                          onClick={() => void sendMessage(sticker)}
+                          role="tab"
+                          aria-selected={stickerPack === pack}
+                          className={styles.stickerTab}
+                          onClick={() => {
+                            setStickerPack(pack);
+                            setPreviewSticker(null);
+                          }}
                         >
-                          <Image src={`/stickers/${sticker}.webp`} width={52} height={52} alt="" unoptimized />
+                          {stickerPackLabels[pack]}
                         </button>
                       ))}
+                    </div>
+                    <div
+                      className={styles.stickerGrid}
+                      role="tabpanel"
+                      aria-label={`Nhãn dán ${stickerPackLabels[stickerPack]}`}
+                    >
+                      {stickersByPack[stickerPack].map((sticker) => {
+                        const asset = stickerCatalog[sticker];
+                        const isAnimated = Boolean(asset.animated);
+                        const showAnimated = isAnimated && previewSticker === sticker && !prefersReducedMotion;
+                        return (
+                          <button
+                            type="button"
+                            key={sticker}
+                            disabled={sending}
+                            title={asset.label}
+                            aria-label={`Gửi sticker: ${asset.label}`}
+                            onMouseEnter={() => {
+                              if (isAnimated) setPreviewSticker(sticker);
+                            }}
+                            onMouseLeave={() => setPreviewSticker((current) => (current === sticker ? null : current))}
+                            onFocus={() => {
+                              if (isAnimated) setPreviewSticker(sticker);
+                            }}
+                            onBlur={() => setPreviewSticker((current) => (current === sticker ? null : current))}
+                            onClick={() => void sendMessage(sticker)}
+                          >
+                            <Image
+                              src={showAnimated ? getStickerSrc(sticker, true) : asset.still}
+                              data-pixel={isAnimated || undefined}
+                              width={52}
+                              height={52}
+                              alt=""
+                              unoptimized
+                            />
+                            {isAnimated && <span className={styles.stickerBadge} aria-hidden="true">GIF</span>}
+                          </button>
+                        );
+                      })}
                     </div>
                     <div className={styles.attachmentTools} role="group" aria-label="Chọn emoji">
                       {groupEmojis.map((code) => {
@@ -2367,7 +2434,14 @@ export function StudyGroups({
             <button type="button" className={styles.backButton} onClick={() => setMobileRoom(false)}>
               {sidebarMode === "direct" ? "Danh sách nhắn riêng" : "Danh sách nhóm"}
             </button>
-            <Image src="/illustrations/study-group.webp" alt="" width={432} height={288} className={styles.welcomeArt} unoptimized />
+            <Image
+              src={sidebarMode === "direct" ? "/stickers/steppy/static/hello.webp" : "/stickers/steppy/static/book-peek.webp"}
+              alt=""
+              width={180}
+              height={180}
+              className={styles.welcomeArt}
+              unoptimized
+            />
             <h2 id={roomTitleId}>
               {sidebarMode === "direct"
                 ? "Trao đổi riêng 1-1 với bạn học"

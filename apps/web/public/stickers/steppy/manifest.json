@@ -1,0 +1,136 @@
+{
+  "wave": {
+    "still": "/stickers/steppy/static/wave.webp",
+    "animated": "/stickers/steppy/wave.gif"
+  },
+  "love": {
+    "still": "/stickers/steppy/static/love.webp",
+    "animated": "/stickers/steppy/love.gif"
+  },
+  "sob": {
+    "still": "/stickers/steppy/static/sob.webp",
+    "animated": "/stickers/steppy/sob.gif"
+  },
+  "dance": {
+    "still": "/stickers/steppy/static/dance.webp",
+    "animated": "/stickers/steppy/dance.gif"
+  },
+  "typing": {
+    "still": "/stickers/steppy/static/typing.webp",
+    "animated": "/stickers/steppy/typing.gif"
+  },
+  "sleepy": {
+    "still": "/stickers/steppy/static/sleepy.webp",
+    "animated": "/stickers/steppy/sleepy.gif"
+  },
+  "panic": {
+    "still": "/stickers/steppy/static/panic.webp",
+    "animated": "/stickers/steppy/panic.gif"
+  },
+  "peek": {
+    "still": "/stickers/steppy/static/peek.webp",
+    "animated": "/stickers/steppy/peek.gif"
+  },
+  "cheer": {
+    "still": "/stickers/steppy/static/cheer.webp",
+    "animated": "/stickers/steppy/cheer.gif"
+  },
+  "snack": {
+    "still": "/stickers/steppy/static/snack.webp",
+    "animated": "/stickers/steppy/snack.gif"
+  },
+  "confused": {
+    "still": "/stickers/steppy/static/confused.webp",
+    "animated": "/stickers/steppy/confused.gif"
+  },
+  "hug": {
+    "still": "/stickers/steppy/static/hug.webp",
+    "animated": "/stickers/steppy/hug.gif"
+  },
+  "flop": {
+    "still": "/stickers/steppy/static/flop.webp",
+    "animated": "/stickers/steppy/memes/flop.gif"
+  },
+  "rage-typing": {
+    "still": "/stickers/steppy/static/rage-typing.webp",
+    "animated": "/stickers/steppy/memes/rage-typing.gif"
+  },
+  "low-battery": {
+    "still": "/stickers/steppy/static/low-battery.webp",
+    "animated": "/stickers/steppy/memes/low-battery.gif"
+  },
+  "blanket": {
+    "still": "/stickers/steppy/static/blanket.webp",
+    "animated": "/stickers/steppy/memes/blanket.gif"
+  },
+  "sulk": {
+    "still": "/stickers/steppy/static/sulk.webp",
+    "animated": "/stickers/steppy/memes/sulk.gif"
+  },
+  "slipper": {
+    "still": "/stickers/steppy/static/slipper.webp",
+    "animated": "/stickers/steppy/memes/slipper.gif"
+  },
+  "deadline": {
+    "still": "/stickers/steppy/static/deadline.webp",
+    "animated": "/stickers/steppy/memes/deadline.gif"
+  },
+  "petrified": {
+    "still": "/stickers/steppy/static/petrified.webp",
+    "animated": "/stickers/steppy/memes/petrified.gif"
+  },
+  "backpack": {
+    "still": "/stickers/steppy/static/backpack.webp"
+  },
+  "focus": {
+    "still": "/stickers/steppy/static/focus.webp"
+  },
+  "streak": {
+    "still": "/stickers/steppy/static/streak.webp"
+  },
+  "tea": {
+    "still": "/stickers/steppy/static/tea.webp"
+  },
+  "nap": {
+    "still": "/stickers/steppy/static/nap.webp"
+  },
+  "book-peek": {
+    "still": "/stickers/steppy/static/book-peek.webp"
+  },
+  "thumbs-up": {
+    "still": "/stickers/steppy/static/thumbs-up.webp"
+  },
+  "celebrate": {
+    "still": "/stickers/steppy/static/celebrate.webp"
+  },
+  "puzzled": {
+    "still": "/stickers/steppy/static/puzzled.webp"
+  },
+  "practice": {
+    "still": "/stickers/steppy/static/practice.webp"
+  },
+  "trophy": {
+    "still": "/stickers/steppy/static/trophy.webp"
+  },
+  "star": {
+    "still": "/stickers/steppy/static/star.webp"
+  },
+  "hello": {
+    "still": "/stickers/steppy/static/hello.webp"
+  },
+  "thinking": {
+    "still": "/stickers/steppy/static/thinking.webp"
+  },
+  "hint": {
+    "still": "/stickers/steppy/static/hint.webp"
+  },
+  "teach": {
+    "still": "/stickers/steppy/static/teach.webp"
+  },
+  "reading": {
+    "still": "/stickers/steppy/static/reading.webp"
+  },
+  "laptop": {
+    "still": "/stickers/steppy/static/laptop.webp"
+  }
+}
