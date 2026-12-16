@@ -278,7 +278,8 @@ describe("StudyStudio", () => {
         initialDrawer="video"
       />,
     );
-    expect(videoOfflineHtml).toContain("Tính năng tạo Video giải thích cần máy xử lý cục bộ (Manim + VieNeuTTS).");
+    expect(videoOfflineHtml).toContain("Tính năng tạo video hiện tạm chưa khả dụng. Vui lòng thử lại sau.");
+    expect(videoOfflineHtml).not.toContain("Manim + VieNeuTTS");
     const videoSubmitBtn = videoOfflineHtml.match(/<button[^>]*>Tạo video<\/button>/)?.[0] ?? "";
     expect(videoSubmitBtn).toContain("disabled");
 
@@ -298,7 +299,7 @@ describe("StudyStudio", () => {
         initialDrawer="flashcards"
       />,
     );
-    expect(flashcardsServerlessHtml).not.toContain("Máy xử lý AI đang tạm dừng.");
+    expect(flashcardsServerlessHtml).not.toContain("Trợ giảng hiện chưa sẵn sàng.");
     const flashSubmitBtn = flashcardsServerlessHtml.match(/<button[^>]*>Tạo thẻ ghi nhớ<\/button>/)?.[0] ?? "";
     expect(flashSubmitBtn).not.toContain("disabled");
   });

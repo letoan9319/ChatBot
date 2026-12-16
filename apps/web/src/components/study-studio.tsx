@@ -662,7 +662,7 @@ export function StudyStudio({
             </span>
             <span className={styles.tileText}>
               <strong>Video giải thích</strong>
-              <span>{effectiveLocalOnline ? "Hoạt ảnh Manim và giọng đọc VieNeuTTS (MP4)" : "Cần bật máy xử lý cục bộ (Manim + VieNeuTTS)"}</span>
+              <span>{effectiveLocalOnline ? "Video minh họa kèm giọng đọc (MP4)" : "Tạm chưa khả dụng"}</span>
             </span>
           </button>
 
@@ -824,7 +824,7 @@ export function StudyStudio({
 
             {activeDrawer === "video" && (
               <label className={styles.field}>
-                Giọng đọc VieNeuTTS
+                Giọng đọc
                 <select
                   value={voice}
                   disabled={submittingVideo}
@@ -839,12 +839,12 @@ export function StudyStudio({
 
             {activeDrawer === "video" && !effectiveLocalOnline && (
               <p className={styles.drawerError}>
-                Tính năng tạo Video giải thích cần máy xử lý cục bộ (Manim + VieNeuTTS). Khi bật worker trên máy, bạn có thể tạo video ngay tại đây.
+                Tính năng tạo video hiện tạm chưa khả dụng. Vui lòng thử lại sau.
               </p>
             )}
             {activeDrawer !== "video" && !workerOnline && (
               <p className={styles.drawerError}>
-                Máy xử lý AI đang tạm dừng. Vui lòng đợi kết nối sẵn sàng trước khi tạo.
+                Trợ giảng hiện chưa sẵn sàng. Vui lòng thử lại sau.
               </p>
             )}
             {(activeDrawer === "video" ? effectiveLocalOnline : workerOnline) && quotaBlocked && (

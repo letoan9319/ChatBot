@@ -61,6 +61,7 @@ before(async () => {
     "202612160002_studio_items_and_video.sql",
     "202612160003_group_chat_and_direct_messages.sql",
     "202612160004_serverless_deploy_and_pending_uploads.sql",
+    "202612170001_message_attachments.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1812,4 +1813,74 @@ test("offline allows pending PDF/DOCX uploads and direct serverless chat while v
   const a2 = await rpc(admin, "app_begin_direct_chat", [adminConv, "Q2", [], randomUUID(), "library", null, false]);
   await rpc(admin, "app_complete_direct_chat", [a2.id, "A2", "completed", null, []]);
   assert.equal(a2.already_exists, false);
+});
+
+test("chat messages snapshot document and image attachments with strict RLS and cascade cleanup", async () => {
+  const alice = await learner();
+  const bob = await learner();
+  const readyDoc = await repositoryDocument(alice, "ready");
+  const conv = await rpc(alice, "app_create_conversation", [randomUUID()]);
+  const pngBase64 = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(24, 2),
+  ]).toString("base64");
+
+  await assert.rejects(
+    rpc(alice, "app_begin_direct_chat", [
+      conv, "Ảnh lỗi", [], randomUUID(), "library", null, true, "not-valid!!!", "image/png", "bad.png",
+    ]),
+    /INVALID_FILE/,
+  );
+
+  const started = await rpc(alice, "app_begin_direct_chat", [
+    conv,
+    "Làm cho tôi câu này",
+    [readyDoc.id],
+    randomUUID(),
+    "documents",
+    "calculus",
+    true,
+    pngBase64,
+    "image/png",
+    "cau4.png",
+  ]);
+  await rpc(alice, "app_complete_direct_chat", [started.id, "Gợi ý bước đầu.", "completed", null, []]);
+
+  await asUser(alice, async () => {
+    const row = (await db.query("select attachments from messages where id=$1", [started.user_message_id])).rows[0];
+    assert.equal(row.attachments.length, 2);
+    assert.equal(row.attachments[0].kind, "image");
+    assert.equal(row.attachments[0].name, "cau4.png");
+    assert.equal(row.attachments[0].mime, "image/png");
+    assert.equal(row.attachments[1].kind, "document");
+    assert.equal(row.attachments[1].id, readyDoc.id);
+    await assert.rejects(db.query("select * from chat_message_images"), /permission denied/);
+  });
+
+  const fetched = await rpc(alice, "app_get_chat_message_image", [conv, started.user_message_id]);
+  assert.equal(fetched.mime, "image/png");
+  assert.equal(fetched.image, pngBase64);
+  await assert.rejects(rpc(bob, "app_get_chat_message_image", [conv, started.user_message_id]), /NOT_FOUND/);
+
+  // Worker queue send path also snapshots document attachments on the user message.
+  const carol = await learner();
+  const carolDoc = await repositoryDocument(carol, "ready");
+  await db.query("insert into worker_heartbeats(id) values($1) on conflict do nothing", ["test-attach-worker"]);
+  const conv2 = await rpc(carol, "app_create_conversation", [randomUUID()]);
+  const queued = await rpc(carol, "app_send_message", [
+    conv2, "Hỏi tài liệu", [carolDoc.id], randomUUID(), "documents", "calculus",
+  ]);
+  await asUser(carol, async () => {
+    const row = (await db.query("select attachments from messages where id=$1", [queued.payload.user_message_id])).rows[0];
+    assert.equal(row.attachments.length, 1);
+    assert.equal(row.attachments[0].kind, "document");
+    assert.equal(row.attachments[0].id, carolDoc.id);
+  });
+
+  // Deleting conversation cascades and removes chat_message_images row.
+  await rpc(alice, "app_delete_chat", [conv]);
+  assert.equal(
+    (await db.query("select count(*)::int as n from chat_message_images where message_id=$1", [started.user_message_id])).rows[0].n,
+    0,
+  );
 });

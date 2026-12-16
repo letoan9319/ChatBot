@@ -3,6 +3,8 @@ import {
   callDeployDirect,
   DEPLOY_STRUCTURED_MAX_TOKENS,
   DeployDirectError,
+  isConceptRequest,
+  isExerciseRequest,
   isStructuredStudyPrompt,
   selectRelevantChunks,
   validateImageAttachment,
@@ -134,5 +136,48 @@ describe("deploy-direct helpers", () => {
 
     expect(capturedBodies[0]?.reasoning_effort).toBe("low");
     expect(capturedBodies[0]?.max_completion_tokens).toBe(DEPLOY_STRUCTURED_MAX_TOKENS);
+  });
+
+  it("enforces non-spoiler guidance for exercise help requests and image problems while keeping concept prompts concise", async () => {
+    process.env.DEPLOY_API_KEY = "deploy-secret";
+    expect(isExerciseRequest("Làm cho tôi câu này")).toBe(true);
+    expect(isConceptRequest("Làm cho tôi câu này")).toBe(false);
+    expect(isConceptRequest("Định nghĩa đạo hàm là gì?")).toBe(true);
+
+    const bodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "Gợi ý bước 1." }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const pngBase64 = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(24, 1),
+    ]).toString("base64");
+
+    await callDeployDirect({
+      question: "Làm cho tôi câu này",
+      history: [],
+      chunks: [],
+      image: { base64: pngBase64, mime: "image/png" },
+      fetchImpl: mockFetch,
+    });
+    const exSys = String(bodies[0].messages[0].content);
+    const exUser = (bodies[0].messages[1].content as Array<{ text: string }>)[0].text;
+    expect(exSys).toContain("tuyệt đối không giải trọn bài, không tiết lộ giá trị cuối");
+    expect(exUser).toContain("tuyệt đối không tính ra kết quả cuối");
+
+    await callDeployDirect({
+      question: "Định nghĩa đạo hàm là gì?",
+      history: [],
+      chunks: [],
+      fetchImpl: mockFetch,
+    });
+    const conceptSys = String(bodies[1].messages[0].content);
+    expect(conceptSys).toContain("Đây là câu hỏi khái niệm");
+    expect(conceptSys).not.toContain("không giải trọn bài");
   });
 });

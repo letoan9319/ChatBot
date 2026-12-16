@@ -1184,7 +1184,7 @@ describe("API authorization and asynchronous boundaries", () => {
           documentIds: [],
           key: id,
           subject: "calculus",
-          image: { base64: validPng, mime: "image/png" },
+          image: { base64: validPng, mime: "image/png", name: "cau4.png" },
         }),
       );
       expect(okRes.status).toBe(202);
@@ -1197,6 +1197,9 @@ describe("API authorization and asynchronous boundaries", () => {
         p_mode: "library",
         p_subject: "calculus",
         p_has_image: true,
+        p_image_base64: validPng,
+        p_image_mime: "image/png",
+        p_image_name: "cau4.png",
       });
       expect(mocks.rpc).toHaveBeenLastCalledWith("app_complete_direct_chat", {
         p_job: jobId,
@@ -1204,6 +1207,15 @@ describe("API authorization and asynchronous boundaries", () => {
         p_status: "completed",
         p_error: null,
         p_sources: [],
+      });
+
+      mocks.rpc.mockResolvedValueOnce({ data: { mime: "image/png", image: validPng }, error: null });
+      const imgRes = await GET(request(`conversations/${id}/messages/${userMsgId}/image`));
+      expect(imgRes.status).toBe(200);
+      expect(imgRes.headers.get("content-type")).toBe("image/png");
+      expect(mocks.rpc).toHaveBeenLastCalledWith("app_get_chat_message_image", {
+        p_conversation: id,
+        p_message: userMsgId,
       });
     } finally {
       globalThis.fetch = originalFetch;

@@ -87,7 +87,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
             </button>
           </div>
           <small>{documents.length >= 20 ? "Đã đạt giới hạn 20 tài liệu. Xóa bớt để tải thêm."
-            : !online ? "Máy xử lý cục bộ đang tắt · Tài liệu tải lên sẽ ở trạng thái chờ và tự động xử lý sau."
+            : !online ? "PDF, DOCX · Tối đa 20 MB · Tài liệu tải lên sẽ chờ xử lý"
               : "PDF, DOCX · Tối đa 20 MB mỗi tệp"}</small>
         </div>}
       </div>

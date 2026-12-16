@@ -125,7 +125,8 @@ describe("StudyToolbar role gating", () => {
         onOpenGuide={noop}
       />,
     );
-    expect(hybridServerless).toContain("Chat AI, đọc ảnh trực tiếp, tạo thẻ ghi nhớ và bài kiểm tra đang hoạt động qua API Deploy.");
-    expect(hybridServerless).toContain("Xử lý tài liệu PDF/DOCX tải lên và tạo Video giải thích sẽ tự động chạy khi bật máy xử lý cục bộ.");
+    expect(hybridServerless).toContain("Trợ giảng đang sẵn sàng. Tải tài liệu mới và tạo video tạm chờ xử lý.");
+    expect(hybridServerless).not.toContain("API Deploy");
+    expect(hybridServerless).not.toContain("Ollama");
   });
 });

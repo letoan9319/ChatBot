@@ -1009,3 +1009,14 @@ def test_pipeline_chat_uses_fast_path_for_structured_study_requests(monkeypatch)
     assert "Thẻ 1:" in completed_updates[0][0]
 
 
+def test_natural_help_phrases_route_to_exercise_guidance():
+    from study_worker.rag import concept_request
+
+    for q in ("Làm cho tôi câu này", "Giải giúp câu 4", "Tìm đạo hàm của hàm ẩn y(x)"):
+        assert not concept_request(q)
+        prompt, _ = build_prompt(q, [], [], lambda t: len(t.split()), mode="library")
+        assert "Không tiết lộ giá trị cuối" in prompt[0]["content"]
+        assert "Tuyệt đối không tính ra kết quả cuối" in prompt[-1]["content"]
+
+
+

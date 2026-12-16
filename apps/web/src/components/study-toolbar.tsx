@@ -115,20 +115,11 @@ export function StudyToolbar({ username, avatar, permissions, online, localWorke
       </div>
       <section id="toolbar-status-panel" className={styles.popover} hidden={panel !== "status"} aria-label="Trạng thái trợ giảng">
         <strong>{status}</strong>
-        <p>{loading ? "Đang kiểm tra kết nối với trợ giảng."
+        <p>{loading ? "Đang kiểm tra kết nối."
           : online && localWorkerOnline === false && directDeployAvailable
-            ? "Chat AI, đọc ảnh trực tiếp, tạo thẻ ghi nhớ và bài kiểm tra đang hoạt động qua API Deploy. Xử lý tài liệu PDF/DOCX tải lên và tạo Video giải thích sẽ tự động chạy khi bật máy xử lý cục bộ."
-            : online ? "Bạn có thể tải tài liệu và đặt câu hỏi."
-              : "Máy xử lý AI chưa kết nối. Bạn vẫn có thể xem lại hội thoại. Tài liệu và câu hỏi đang chờ sẽ tiếp tục khi máy hoạt động."}</p>
-        {provider === "deploy" && <p>AI sử dụng API Deploy để trả lời; embedding tài liệu và nhận dạng ảnh vẫn chạy cục bộ.
-          Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
-        {provider === "deploy_with_ollama_fallback" && <p>AI ưu tiên API Deploy và tự động chuyển về model cục bộ (Ollama)
-          nếu yêu cầu bị từ chối hoặc gián đoạn. Embedding tài liệu và nhận dạng ảnh vẫn chạy cục bộ.</p>}
-        {provider === "openrouter" && <p>AI sử dụng dịch vụ bên ngoài để tạo embedding và trả lời. Với worker Render, OpenRouter tạo embedding và Deploy.com sinh câu trả lời.
-          Tài liệu và lịch sử vẫn được lưu trong tài khoản của bạn. Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
-        {provider === "ollama_with_openrouter_fallback" && <p>AI ưu tiên model cục bộ. Khi model không khả dụng, câu hỏi,
-          lịch sử gần đây và các đoạn nguồn sẽ được gửi qua OpenRouter/NVIDIA để trả lời.
-          Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
+            ? "Trợ giảng đang sẵn sàng. Tải tài liệu mới và tạo video tạm chờ xử lý."
+            : online ? "Trợ giảng đang sẵn sàng."
+              : "Hệ thống đang tạm gián đoạn. Bạn vẫn có thể xem lại hội thoại."}</p>
       </section>
       <section id="toolbar-quota-panel" className={styles.popover} hidden={panel !== "quota"} aria-label="Hạn mức yêu cầu AI">
         <AiQuotaBar variant="popover" quota={quota} loading={loading} error={quotaError} />

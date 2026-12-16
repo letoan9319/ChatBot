@@ -1030,3 +1030,66 @@
 .resizeHandleRight[data-active="true"]::after {
   background: var(--primary);
 }
+.userAttachments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.userAttachmentImages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.userAttachmentImageBtn {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+  cursor: zoom-in;
+  max-width: 280px;
+}
+.userAttachmentImageBtn img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+}
+.userAttachmentImageBtn:hover {
+  border-color: var(--green-strong-line);
+}
+.userAttachmentFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.userAttachmentFile {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.userAttachmentFile:hover {
+  border-color: var(--green-strong-line);
+  color: var(--primary-edge);
+}
+.userAttachmentBadge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary-edge);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}

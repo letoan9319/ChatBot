@@ -162,8 +162,11 @@ CONCEPT_QUESTION = re.compile(
     re.IGNORECASE,
 )
 EXERCISE_REQUEST = re.compile(
-    r"\b(?:tính (?:giá trị|đạo hàm|tích phân|giới hạn|nghiệm)|(?:giải|làm) (?:bài|đề|phương trình|hệ phương trình)"
-    r"|chứng minh rằng|tìm nghiệm|chọn đáp án|bằng bao nhiêu|solve|calculate)\b"
+    r"\b(?:tính (?:giá trị|đạo hàm|tích phân|giới hạn|nghiệm)"
+    r"|tìm (?:nghiệm|giá trị|đạo hàm|tích phân|giới hạn|cực trị)"
+    r"|(?:giải|làm) (?:bài|đề|câu|ý|phương trình|hệ phương trình)"
+    r"|(?:làm|giải)\s+(?:cho\s+(?:mình|tôi|em)|giúp(?:\s+(?:mình|tôi|em))?|hộ(?:\s+(?:mình|tôi|em))?)\s*(?:câu|bài|đề|ý|này|đó)?\b"
+    r"|chứng minh rằng|chọn đáp án|bằng bao nhiêu|solve|calculate)\b"
     r"|^\s*(?:hãy )?tính [^\w\s]*\d",
     re.IGNORECASE,
 )

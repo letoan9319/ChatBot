@@ -50,12 +50,16 @@ export type WebSource = {
   license_name?: string;
   license_url?: string;
 };
+export type MessageAttachment =
+  | { kind: "image"; name: string; mime: string; size_bytes?: number }
+  | { kind: "document"; id: string; name: string; file_type: string };
 export type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
   status: string;
   sequence: number;
+  attachments?: MessageAttachment[];
   thinking_started_at?: string | null;
   thinking_ms?: number | null;
   thinking_content?: string | null;

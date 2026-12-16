@@ -83,6 +83,7 @@ export const messageImageSchema = z
       .max(4_300_000)
       .regex(/^[A-Za-z0-9+/]+={0,2}$/),
     mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+    name: z.string().trim().min(1).max(120).optional(),
   })
   .strict();
 

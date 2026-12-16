@@ -9,6 +9,7 @@ import type {
   AiQuota,
   Conversation,
   Message,
+  MessageAttachment,
   Source,
   SourceDetail,
   StudyDocument,
@@ -80,7 +81,11 @@ async function api<T>(url: string, method = "GET", data?: unknown): Promise<T> {
     );
   return result;
 }
-async function fileToDirectImage(file: File): Promise<{ base64: string; mime: "image/png" | "image/jpeg" | "image/webp" }> {
+async function fileToDirectImage(file: File): Promise<{
+  base64: string;
+  mime: "image/png" | "image/jpeg" | "image/webp";
+  name: string;
+}> {
   const prepared = await prepareChatImageFile(file);
   const bytes = new Uint8Array(await prepared.arrayBuffer());
   const chunks: string[] = [];
@@ -91,7 +96,8 @@ async function fileToDirectImage(file: File): Promise<{ base64: string; mime: "i
     prepared.type === "image/jpeg" || prepared.type === "image/webp"
       ? prepared.type
       : "image/png";
-  return { base64: btoa(chunks.join("")), mime };
+  const name = (file.name || "Ảnh đính kèm").trim().slice(0, 120) || "Ảnh đính kèm";
+  return { base64: btoa(chunks.join("")), mime, name };
 }
 
 type WorkerStatus = {
@@ -215,6 +221,12 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const composer = useRef<HTMLFormElement>(null);
   const composerTop = useRef<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [pendingUserTurn, setPendingUserTurn] = useState<{
+    content: string;
+    imageUrl: string | null;
+    imageName: string;
+    documents: Array<{ id: string; name: string; file_type: string }>;
+  } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [worker, setWorker] = useState<WorkerStatus>({
     online: false,
@@ -672,7 +684,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       setNotice(
         localOnline
           ? "Đã nhận tài liệu. Bạn có thể theo dõi tiến trình trong thư viện."
-          : "Đã tải tài liệu vào hàng đợi chờ. Tài liệu sẽ tự động được xử lý khi bật máy xử lý cục bộ.",
+          : "Đã tải tài liệu lên. Tài liệu sẽ tự động được xử lý khi hệ thống sẵn sàng.",
       );
     } catch (error) {
       setNotice((error as Error).message);
@@ -723,13 +735,17 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       return;
     }
     let documentIds = selected;
-    let directImage: { base64: string; mime: "image/png" | "image/jpeg" | "image/webp" } | undefined;
+    let directImage: { base64: string; mime: "image/png" | "image/jpeg" | "image/webp"; name: string } | undefined;
+    let pendingImageUrl: string | null = null;
     const isCurrent = () => conversationEpoch.current === epoch;
     sending.current = true;
     setBusy(true);
     setNotice("");
     try {
       if (submittedImage) {
+        if (typeof URL.createObjectURL === "function") {
+          pendingImageUrl = URL.createObjectURL(submittedImage.file);
+        }
         setReadingImage(true);
         if (sendImageDirect) {
           directImage = await fileToDirectImage(submittedImage.file);
@@ -750,6 +766,22 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           currentConversation.current = id;
           setConversationId(id);
         }
+      }
+      const docMap = new Map([...documents, ...knowledge].map((doc) => [doc.id, doc]));
+      const pendingDocs = documentIds
+        .map((docId) => docMap.get(docId))
+        .filter((doc): doc is StudyDocument => Boolean(doc))
+        .map((doc) => ({ id: doc.id, name: doc.name, file_type: doc.file_type }));
+      if (isCurrent()) {
+        if (!docked) composerTop.current = composer.current?.getBoundingClientRect().top ?? null;
+        setDocked(true);
+        followConversation.current = true;
+        setPendingUserTurn({
+          content: text,
+          imageUrl: pendingImageUrl,
+          imageName: submittedImage?.file.name || "Ảnh đính kèm",
+          documents: pendingDocs,
+        });
       }
       const fingerprint = JSON.stringify([id, text, documentIds, chatSubject]);
       const key = isCurrent() && requestIdentity.current?.fingerprint === fingerprint
@@ -779,7 +811,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         if (submittedImage) setQuestionImage(null);
         requestIdentity.current = null;
       }
-      void latestRefresh.current();
+      await latestRefresh.current();
     } catch (error) {
       if (error instanceof WorkspaceApiError && error.status === 429) {
         if (error.payload && typeof error.payload === "object" && "quota" in error.payload && error.payload.quota) {
@@ -792,6 +824,8 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       }
       if (isCurrent()) setNotice((error as Error).message);
     } finally {
+      if (isCurrent()) setPendingUserTurn(null);
+      if (pendingImageUrl) URL.revokeObjectURL(pendingImageUrl);
       sending.current = false;
       setReadingImage(false);
       setBusy(false);
@@ -862,6 +896,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     currentConversation.current = id;
     setConversationId(id);
     setMessages([]);
+    setPendingUserTurn(null);
     setSource(null);
     setSourceBusy(false);
     setRightPanel((current) => (current === "sources" ? "studio" : current));
@@ -1268,15 +1303,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                       <div className={styles.messageLabel}>
                         <strong>{message.role === "user" ? "Bạn" : "LearnStep"}</strong>
                         <span>
-                          {message.status !== "completed"
-                            ? statuses[message.status]
-                            : message.role === "assistant" && message.generation_provider === "deploy"
-                              ? "Trả lời qua Deploy"
-                              : message.role === "assistant" && message.generation_provider === "openrouter"
-                                ? "Trả lời qua OpenRouter"
-                                : message.role === "assistant" && message.generation_provider === "ollama" && worker.provider === "deploy_with_ollama_fallback"
-                                  ? "Model cục bộ (Fallback)"
-                                  : ""}
+                          {message.status !== "completed" ? statuses[message.status] : ""}
                         </span>
                       </div>
                       {message.role === "assistant" &&
@@ -1303,7 +1330,83 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                           onReveal={index === messages.length - 1 ? followStream : ignoreReveal}
                         />
                       ) : (
-                        <Markdown content={message.content} chatMath />
+                        <>
+                          {Array.isArray(message.attachments) && message.attachments.length > 0 && (() => {
+                            const imageAtts = message.attachments.filter((att): att is Extract<MessageAttachment, { kind: "image" }> => att.kind === "image");
+                            const fileAtts = message.attachments.filter((att): att is Extract<MessageAttachment, { kind: "document" }> => att.kind === "document");
+                            return (
+                              <div className={styles.userAttachments}>
+                                {imageAtts.length > 0 && conversationId && (
+                                  <div className={styles.userAttachmentImages}>
+                                    {imageAtts.map((att, attIdx) => {
+                                      const imgUrl = `/api/conversations/${conversationId}/messages/${message.id}/image`;
+                                      return (
+                                        <button
+                                          key={`${message.id}-img-${attIdx}`}
+                                          type="button"
+                                          className={styles.userAttachmentImageBtn}
+                                          aria-label={`Phóng to ${att.name}`}
+                                          onClick={(event) => {
+                                            previewReturnFocus.current = event.currentTarget;
+                                            setPreviewFallback(false);
+                                            setPreviewImage({
+                                              label: "Ảnh đính kèm",
+                                              title: att.name,
+                                              url: "",
+                                              thumbnail: imgUrl,
+                                              kind: "image",
+                                            });
+                                          }}
+                                        >
+                                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                                          <img src={imgUrl} alt={att.name} loading="lazy" />
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {fileAtts.length > 0 && (
+                                  <div className={styles.userAttachmentFiles} aria-label="Tài liệu đính kèm câu hỏi">
+                                    {fileAtts.map((att) =>
+                                      isImageFileType(att.file_type) ? (
+                                        <button
+                                          key={att.id}
+                                          type="button"
+                                          className={styles.userAttachmentImageBtn}
+                                          aria-label={`Phóng to ${att.name}`}
+                                          onClick={(event) => {
+                                            previewReturnFocus.current = event.currentTarget;
+                                            setPreviewFallback(false);
+                                            setPreviewImage({
+                                              label: "Ảnh đính kèm",
+                                              title: att.name,
+                                              url: "",
+                                              thumbnail: `/api/documents/${att.id}/file`,
+                                              kind: "image",
+                                            });
+                                          }}
+                                        >
+                                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                                          <img src={`/api/documents/${att.id}/file`} alt={att.name} loading="lazy" />
+                                        </button>
+                                      ) : (
+                                        <Link
+                                          key={att.id}
+                                          className={styles.userAttachmentFile}
+                                          href={`/study/documents/${att.id}${conversationId && !temporary ? `?conversation=${conversationId}` : ""}`}
+                                        >
+                                          <span className={styles.userAttachmentBadge}>{att.file_type.toUpperCase()}</span>
+                                          <span>{att.name}</span>
+                                        </Link>
+                                      ),
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                          <Markdown content={message.content} chatMath />
+                        </>
                       )}
                       {!message.content && message.status === "queued" && (
                         <p className={styles.emptyText}>Câu hỏi đã vào hàng đợi…</p>
@@ -1477,6 +1580,44 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     </article>
                   );
                 })}
+                {pendingUserTurn && (
+                  <>
+                    <article className={styles.message} data-role="user">
+                      <div className={styles.messageLabel}>
+                        <strong>Bạn</strong>
+                      </div>
+                      {(pendingUserTurn.imageUrl || pendingUserTurn.documents.length > 0) && (
+                        <div className={styles.userAttachments}>
+                          {pendingUserTurn.imageUrl && (
+                            <div className={styles.userAttachmentImages}>
+                              <div className={styles.userAttachmentImageBtn}>
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={pendingUserTurn.imageUrl} alt={pendingUserTurn.imageName} />
+                              </div>
+                            </div>
+                          )}
+                          {pendingUserTurn.documents.length > 0 && (
+                            <div className={styles.userAttachmentFiles} aria-label="Tài liệu đính kèm câu hỏi">
+                              {pendingUserTurn.documents.map((doc) => (
+                                <span key={doc.id} className={styles.userAttachmentFile}>
+                                  <span className={styles.userAttachmentBadge}>{doc.file_type.toUpperCase()}</span>
+                                  <span>{doc.name}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <Markdown content={pendingUserTurn.content} chatMath />
+                    </article>
+                    <article className={styles.message} data-role="assistant">
+                      <div className={styles.messageLabel}>
+                        <strong>LearnStep</strong>
+                      </div>
+                      <ThinkingProgress status="generating" started duration={null} thinking={null} content="" />
+                    </article>
+                  </>
+                )}
               </div>
               {showScrollToBottom && (
                 <button
@@ -1536,7 +1677,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     event.preventDefault();
                     if (sending.current) return;
                     if (temporary && !worker.directDeployAvailable) {
-                      setNotice("Ảnh được lưu vào kho cá nhân. Hãy mở cuộc trò chuyện thường để gửi ảnh.");
+                      setNotice("Không thể đính kèm ảnh trong chế độ chat tạm thời lúc này.");
                       return;
                     }
                     try {
@@ -1582,12 +1723,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     )}
                     <div className={styles.questionAttachmentMeta}>
                       <strong>{questionImage.file.name || "Ảnh từ clipboard"}</strong>
-                      <small>
-                        {Math.max(1, Math.round(questionImage.file.size / 1024))} KB ·{" "}
-                        {worker.directDeployAvailable
-                          ? "Gửi trực tiếp tới AI · Không tốn bộ nhớ kho tài liệu"
-                          : "Lưu vào kho cá nhân khi gửi"}
-                      </small>
+                      <small>{Math.max(1, Math.round(questionImage.file.size / 1024))} KB</small>
                     </div>
                     <button
                       type="button"

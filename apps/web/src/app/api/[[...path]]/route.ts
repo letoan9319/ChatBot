@@ -1047,6 +1047,14 @@ async function handle(request: NextRequest) {
         check(error);
         return json({ deleted: data });
       }
+      if (action === "messages" && parts.length === 5 && parts[4] === "image" && method === "GET") {
+        const { data, error } = await db.rpc("app_get_chat_message_image", {
+          p_conversation: uuid.parse(rawId),
+          p_message: uuid.parse(parts[3]),
+        });
+        check(error);
+        return imageBinaryResponse(data);
+      }
       if (action === "messages" && parts.length === 3) {
         const id = uuid.parse(rawId);
         if (method === "GET") {
@@ -1097,6 +1105,13 @@ async function handle(request: NextRequest) {
               p_mode: retrievalMode,
               p_subject: value.subject ?? null,
               p_has_image: Boolean(value.image),
+              ...(value.image
+                ? {
+                    p_image_base64: value.image.base64,
+                    p_image_mime: value.image.mime,
+                    ...(value.image.name ? { p_image_name: value.image.name } : {}),
+                  }
+                : {}),
             });
             if (beginError) {
               const limited = await rateLimitResponse(db, beginError);
