@@ -62,6 +62,7 @@ before(async () => {
     "202612160003_group_chat_and_direct_messages.sql",
     "202612160004_serverless_deploy_and_pending_uploads.sql",
     "202612170001_message_attachments.sql",
+    "202612170002_conversation_management.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1883,4 +1884,37 @@ test("chat messages snapshot document and image attachments with strict RLS and 
     (await db.query("select count(*)::int as n from chat_message_images where message_id=$1", [started.user_message_id])).rows[0].n,
     0,
   );
+});
+
+test("conversations support owner-scoped pin, rename, and unread updates while rejecting temporary and foreign threads", async () => {
+  const alice = await learner();
+  const bob = await learner();
+  const conv = await rpc(alice, "app_create_conversation", [randomUUID()]);
+  const tempConv = await rpc(alice, "app_create_temporary_conversation", [randomUUID()]);
+
+  // Foreign user and temporary conversation are rejected cleanly.
+  await assert.rejects(rpc(bob, "app_update_conversation", [conv, "Hack", null, null]), /NOT_FOUND/);
+  await assert.rejects(rpc(alice, "app_update_conversation", [tempConv, "Temp rename", null, null]), /NOT_FOUND/);
+  await assert.rejects(rpc(alice, "app_update_conversation", [conv, null, null, null]), /INVALID_INPUT/);
+  await assert.rejects(rpc(alice, "app_update_conversation", [conv, "   ", null, null]), /INVALID_INPUT/);
+  await assert.rejects(rpc(alice, "app_update_conversation", [conv, "a".repeat(121), null, null]), /INVALID_INPUT/);
+
+  // Pinning sets pinned_at; unpinning clears it; renaming trims and updates title; unread toggles cleanly.
+  const pinned = await rpc(alice, "app_update_conversation", [conv, "  Phiên giải tích 1  ", true, true]);
+  assert.equal(pinned.title, "Phiên giải tích 1");
+  assert.ok(pinned.pinned_at);
+  assert.equal(pinned.unread, true);
+
+  const unpinned = await rpc(alice, "app_update_conversation", [conv, null, false, false]);
+  assert.equal(unpinned.title, "Phiên giải tích 1");
+  assert.equal(unpinned.pinned_at, null);
+  assert.equal(unpinned.unread, false);
+
+  // Direct client updates remain blocked by RLS.
+  await asUser(alice, async () => {
+    await assert.rejects(
+      db.query("update conversations set title='Forged' where id=$1", [conv]),
+      /permission denied/,
+    );
+  });
 });

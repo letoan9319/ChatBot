@@ -1222,4 +1222,37 @@ describe("API authorization and asynchronous boundaries", () => {
       delete process.env.DEPLOY_API_KEY;
     }
   });
+
+  it("updates conversation pin, title, and unread status via PATCH /api/conversations/:id", async () => {
+    const updated = {
+      id,
+      title: "Giải tích chương 2",
+      created_at: "2026-12-16T08:00:00Z",
+      pinned_at: "2026-12-17T04:00:00Z",
+      unread: true,
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: updated, error: null });
+
+    const patchReq = (payload: unknown) =>
+      new NextRequest(`http://localhost:3000/api/conversations/${id}`, {
+        method: "PATCH",
+        headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+    const okRes = await PATCH(patchReq({ title: "  Giải tích chương 2  ", pinned: true, unread: true }));
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual(updated);
+    expect(mocks.rpc).toHaveBeenCalledWith("app_update_conversation", {
+      p_conversation: id,
+      p_title: "Giải tích chương 2",
+      p_pinned: true,
+      p_unread: true,
+    });
+
+    mocks.rpc.mockClear();
+    expect((await PATCH(patchReq({}))).status).toBe(400);
+    expect((await PATCH(patchReq({ title: "   " }))).status).toBe(400);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
 });

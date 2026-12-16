@@ -130,6 +130,15 @@ function clampSidebarWidth(value: number, min: number, max: number): number {
   return Math.round(Math.min(max, Math.max(min, value)));
 }
 
+function sortConversations(list: Conversation[]): Conversation[] {
+  return [...list].sort((a, b) => {
+    const ap = a.pinned_at ? Date.parse(a.pinned_at) : 0;
+    const bp = b.pinned_at ? Date.parse(b.pinned_at) : 0;
+    if (ap !== bp) return bp - ap;
+    return Date.parse(b.created_at) - Date.parse(a.created_at);
+  });
+}
+
 function ResizeHandle({
   side,
   value,
@@ -269,7 +278,11 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const [tab, setTab] = useState<"chat" | "documents" | "sources" | "studio">(
     initialLibrary && !initialConversationId ? "documents" : "chat",
   );
-  const [libraryView, setLibraryView] = useState<"knowledge" | "documents" | "history">(initialLibrary ?? "knowledge");
+  const [libraryView, setLibraryView] = useState<"knowledge" | "documents">(initialLibrary ?? "knowledge");
+  const [conversationMenu, setConversationMenu] = useState<{ item: Conversation; top: number; left: number } | null>(null);
+  const [renamingConversation, setRenamingConversation] = useState<{ id: string; value: string } | null>(null);
+  const renameCancelled = useRef(false);
+  const [updatingConversationId, setUpdatingConversationId] = useState<string | null>(null);
   const [rightPanel, setRightPanel] = useState<"studio" | "sources" | null>("studio");
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
@@ -559,6 +572,33 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   }, [previewImage, closePreviewImage]);
 
   useEffect(() => {
+    if (!conversationMenu) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConversationMenu(null);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest("[data-conversation-menu='true']")
+        || target?.closest("[data-conversation-menu-trigger='true']")
+      ) {
+        return;
+      }
+      setConversationMenu(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [conversationMenu]);
+
+  useEffect(() => {
+    if (leftCollapsed) setConversationMenu(null);
+  }, [leftCollapsed]);
+
+  useEffect(() => {
     if (!questionImage?.file || typeof URL.createObjectURL !== "function") {
       setQuestionImagePreview(null);
       return;
@@ -725,6 +765,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     }
 
     const epoch = conversationEpoch.current;
+    const wasDocked = docked;
     const submittedDraft = question;
     const submittedImage = questionImage;
     const sendImageDirect = Boolean(
@@ -773,7 +814,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         .filter((doc): doc is StudyDocument => Boolean(doc))
         .map((doc) => ({ id: doc.id, name: doc.name, file_type: doc.file_type }));
       if (isCurrent()) {
-        if (!docked) composerTop.current = composer.current?.getBoundingClientRect().top ?? null;
+        if (!wasDocked) composerTop.current = composer.current?.getBoundingClientRect().top ?? null;
         setDocked(true);
         followConversation.current = true;
         setPendingUserTurn({
@@ -802,8 +843,6 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       if (isCurrent()) {
         ++refreshRequest.current;
         followConversation.current = true;
-        if (!docked) composerTop.current = composer.current?.getBoundingClientRect().top ?? null;
-        setDocked(true);
         if (["queued", "running"].includes(job.status)) {
           setWorker(current => ({ ...current, activeChat: { id: job.id, conversation_id: id, temporary } }));
         }
@@ -822,7 +861,10 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           void refreshQuota();
         }
       }
-      if (isCurrent()) setNotice((error as Error).message);
+      if (isCurrent()) {
+        setNotice((error as Error).message);
+        if (!wasDocked && messages.length === 0) setDocked(false);
+      }
     } finally {
       if (isCurrent()) setPendingUserTurn(null);
       if (pendingImageUrl) URL.revokeObjectURL(pendingImageUrl);
@@ -857,12 +899,46 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       const selectedId = currentConversation.current;
       if (selectedId && !temporary && (!conversation || selectedId === conversation.id)) openConversation(null);
       setConversations(items => conversation ? items.filter(item => item.id !== conversation.id) : []);
+      if (conversation && renamingConversation?.id === conversation.id) setRenamingConversation(null);
+      setConversationMenu(null);
       void latestRefresh.current();
     } catch (error) {
       setNotice((error as Error).message);
     } finally {
       setDeleting(false);
     }
+  }
+
+  async function updateConversation(
+    item: Conversation,
+    patch: { title?: string; pinned?: boolean; unread?: boolean },
+  ) {
+    if (updatingConversationId) return;
+    setUpdatingConversationId(item.id);
+    setNotice("");
+    try {
+      const updated = await api<Conversation>(`conversations/${item.id}`, "PATCH", patch);
+      setConversations((prev) => sortConversations(prev.map((c) => (c.id === item.id ? updated : c))));
+    } catch (error) {
+      setNotice((error as Error).message);
+    } finally {
+      setUpdatingConversationId(null);
+    }
+  }
+
+  function openConversationMenu(item: Conversation, trigger: HTMLButtonElement) {
+    if (conversationMenu?.item.id === item.id) {
+      setConversationMenu(null);
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = 216;
+    const menuHeight = 176;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+    const left = Math.min(Math.max(8, rect.right + 6), Math.max(8, vw - menuWidth - 8));
+    const top = Math.min(Math.max(8, rect.top - 4), Math.max(8, vh - menuHeight - 8));
+    setConversationMenu({ item, top, left });
   }
 
   async function openSource(item: Source) {
@@ -905,7 +981,12 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     setQuestionImage(null);
     setShowScrollToBottom(false);
     setPreviewImage(null);
+    setConversationMenu(null);
     requestIdentity.current = null;
+    if (id && !nextTemporary && conversations.find((item) => item.id === id)?.unread) {
+      setConversations((prev) => prev.map((item) => (item.id === id ? { ...item, unread: false } : item)));
+      void api(`conversations/${id}`, "PATCH", { unread: false }).catch(() => {});
+    }
   }
   const allSources = messages
     .filter((message) => message.status === "completed")
@@ -920,11 +1001,19 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     || question
   ).trim().slice(0, 500);
 
-  function showLibrary(section: "knowledge" | "documents" | "history") {
+  function showLibrary(section: "knowledge" | "documents") {
     setView("library");
     setLibraryView(section);
     setTab("documents");
     setRightPanel((current) => (current === "sources" ? null : current));
+  }
+  function focusSidebarHistory() {
+    setLeftCollapsed(false);
+    setView("study");
+    setTab("chat");
+    requestAnimationFrame(() => {
+      document.getElementById("sidebar-history-search")?.focus();
+    });
   }
   function showPlans() {
     setPlansOpened(true);
@@ -973,7 +1062,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     switch (topic) {
       case "study": goToStudy(); break;
       case "library": showLibrary("knowledge"); break;
-      case "history": showLibrary("history"); break;
+      case "history": focusSidebarHistory(); break;
       case "plans": showPlans(); break;
       default: setView(topic);
     }
@@ -1048,15 +1137,15 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             <button className={styles.newChatButton} onClick={() => openConversation(null)}>
               <PixelNavigationIcon name="new" className={styles.navigationIcon} /><span>Trò chuyện mới</span>
             </button>
-            {([["overview", "Tổng quan"], ["study", "Học tập"], ["plans", "Kế hoạch"], ["documents", "Kho tài liệu"], ["groups", "Nhóm học"], ["history", "Lịch sử"]] as const).map(([key, label]) => (
-              <button key={key} aria-current={(view === key || (view === "library" && (key === "documents" ? libraryView !== "history" : key === "history" && libraryView === "history"))) ? "page" : undefined}
+            {([["overview", "Tổng quan"], ["study", "Học tập"], ["plans", "Kế hoạch"], ["documents", "Kho tài liệu"], ["groups", "Nhóm học"]] as const).map(([key, label]) => (
+              <button key={key} aria-current={(view === key || (view === "library" && key === "documents")) ? "page" : undefined}
                 data-destination={key}
                 onClick={() => {
                   if (key === "overview") setView("overview");
                   else if (key === "study") goToStudy();
                   else if (key === "plans") showPlans();
                   else if (key === "groups") setView("groups");
-                  else showLibrary(key === "documents" ? "knowledge" : key);
+                  else showLibrary("knowledge");
                 }} title={label}><PixelNavigationIcon name={key} className={styles.navigationIcon} /><span>{label}</span></button>
             ))}
           </div>
@@ -1068,11 +1157,92 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               <input id="sidebar-history-search" type="search" placeholder="Tìm phiên học…" value={historyQuery}
                 onChange={(event) => setHistoryQuery(event.target.value)} />
             </div>
-            <div className={styles.sidebarSessions}>
-              {loading ? <p>Đang tải…</p> : conversations.filter((item) => item.title.toLocaleLowerCase("vi-VN").includes(historyQuery.trim().toLocaleLowerCase("vi-VN"))).slice(0, 8).map((item) => (
-                <button className={styles.recentConversation} key={item.id} title={item.title}
-                  aria-current={view === "study" && item.id === conversationId ? "true" : undefined}
-                  onClick={() => openConversation(item.id)}>{item.title}</button>
+            <div className={styles.sidebarSessions} onScroll={() => { if (conversationMenu) setConversationMenu(null); }}>
+              {loading ? <p>Đang tải…</p> : sortConversations(
+                conversations.filter((item) => item.title.toLocaleLowerCase("vi-VN").includes(historyQuery.trim().toLocaleLowerCase("vi-VN"))),
+              ).map((item) => (
+                renamingConversation?.id === item.id ? (
+                  <form
+                    key={item.id}
+                    className={styles.recentRenameForm}
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const nextTitle = renamingConversation.value.trim();
+                      setRenamingConversation(null);
+                      if (nextTitle && nextTitle !== item.title) {
+                        void updateConversation(item, { title: nextTitle });
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className={styles.recentRenameInput}
+                      maxLength={120}
+                      autoFocus
+                      aria-label={`Đổi tên phiên ${item.title}`}
+                      value={renamingConversation.value}
+                      onChange={(event) => setRenamingConversation({ id: item.id, value: event.target.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          renameCancelled.current = true;
+                          setRenamingConversation(null);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (renameCancelled.current) {
+                          renameCancelled.current = false;
+                          return;
+                        }
+                        const nextTitle = renamingConversation.value.trim();
+                        setRenamingConversation(null);
+                        if (nextTitle && nextTitle !== item.title) {
+                          void updateConversation(item, { title: nextTitle });
+                        }
+                      }}
+                    />
+                  </form>
+                ) : (
+                  <div
+                    key={item.id}
+                    className={styles.recentRow}
+                    data-active={view === "study" && item.id === conversationId ? "true" : undefined}
+                    data-unread={item.unread ? "true" : undefined}
+                    data-menu-open={conversationMenu?.item.id === item.id ? "true" : undefined}
+                  >
+                    <button
+                      type="button"
+                      className={styles.recentConversation}
+                      title={item.title}
+                      aria-current={view === "study" && item.id === conversationId ? "true" : undefined}
+                      onClick={() => openConversation(item.id)}
+                    >
+                      {item.pinned_at && (
+                        <svg className={styles.recentPinIcon} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 17v5" />
+                          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                        </svg>
+                      )}
+                      {item.unread && <span className={styles.recentUnreadDot} aria-label="Chưa đọc" />}
+                      <span className={styles.recentTitle}>{item.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.recentMoreButton}
+                      data-conversation-menu-trigger="true"
+                      aria-label={`Tùy chọn cho ${item.title}`}
+                      aria-haspopup="menu"
+                      aria-expanded={conversationMenu?.item.id === item.id}
+                      onClick={(event) => openConversationMenu(item, event.currentTarget)}
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                        <circle cx="12" cy="5" r="1.7" />
+                        <circle cx="12" cy="12" r="1.7" />
+                        <circle cx="12" cy="19" r="1.7" />
+                      </svg>
+                    </button>
+                  </div>
+                )
               ))}
               {!loading && conversations.length === 0 && <p>Phiên học mới sẽ xuất hiện ở đây.</p>}
             </div>
@@ -1120,8 +1290,8 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               </svg>
             </button>
           ) : undefined}
-          title={view === "plans" ? "Kế hoạch học tập" : view === "groups" ? "Nhóm học tập" : view === "settings" ? "Cài đặt" : view === "overview" ? "Tổng quan" : view === "study" ? "Trợ giảng LearnStep" : libraryView === "history" ? "Lịch sử học tập" : "Kho tài liệu"}
-          subtitle={view === "plans" ? "Đặt mục tiêu, chọn tài liệu và theo dõi tiến độ của bạn." : view === "groups" ? "Thảo luận cùng người học cùng môn." : view === "settings" ? "Tùy chỉnh góc học tập theo cách của bạn." : view === "overview" ? "" : view === "study" ? "Đặt câu hỏi, đọc lời giải và đối chiếu với nguồn." : "Tài liệu và các phiên học được lưu riêng cho bạn."} />
+          title={view === "plans" ? "Kế hoạch học tập" : view === "groups" ? "Nhóm học tập" : view === "settings" ? "Cài đặt" : view === "overview" ? "Tổng quan" : view === "study" ? "Trợ giảng LearnStep" : "Kho tài liệu"}
+          subtitle={view === "plans" ? "Đặt mục tiêu, chọn tài liệu và theo dõi tiến độ của bạn." : view === "groups" ? "Thảo luận cùng người học cùng môn." : view === "settings" ? "Tùy chỉnh góc học tập theo cách của bạn." : view === "overview" ? "" : view === "study" ? "Đặt câu hỏi, đọc lời giải và đối chiếu với nguồn." : "Tài liệu học tập được lưu cho bạn."} />
         {notice && (
           <div className={styles.notice} role="status">
             <span>{notice}</span>
@@ -1131,7 +1301,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         {view === "overview" && <StudyOverview username={username} documents={documents} conversations={conversations}
           streak={streak} streakError={streakError} quota={liveQuota} quotaError={quotaError} loading={loading} unavailable={Boolean(dataError)}
           onNewConversation={() => openConversation(null)} onLibrary={() => showLibrary("knowledge")}
-          onPersonalLibrary={() => showLibrary("documents")} onHistory={() => showLibrary("history")}
+          onPersonalLibrary={() => showLibrary("documents")} onHistory={focusSidebarHistory}
           onPlans={showPlans} onConversation={openConversation} dueCards={dueCards} onReview={reviewDueCards} />}
         {view === "settings" && <StudySettings preferences={preferences} onChange={updatePreferences} storageAvailable={storageAvailable}
           username={username} avatar={avatar} onAvatarChange={setAvatar} />}
@@ -1174,18 +1344,16 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         >
           <aside id="panel-documents" className={styles.library} aria-label="Thư viện học tập">
             <div className={styles.libraryHeading}>
-              <h2>{libraryView === "history" ? "Các phiên đã lưu" : "Tất cả tài liệu"}</h2>
-              <span className={styles.counter}>{libraryView === "documents" ? `${documents.length}/20 tệp cá nhân` : libraryView === "knowledge" ? `${knowledge.length} tài liệu chung` : `${conversations.length} phiên`}</span>
-              <button className={styles.quietButton} onClick={() => setLibraryView(libraryView === "history" ? "knowledge" : "history")}>
-                {libraryView === "history" ? "Kho tài liệu" : "Lịch sử"}</button>
+              <h2>Tất cả tài liệu</h2>
+              <span className={styles.counter}>{libraryView === "documents" ? `${documents.length}/20 tệp cá nhân` : `${knowledge.length} tài liệu chung`}</span>
               {view === "library" && <button className={styles.quietButton} onClick={goToStudy}>Vào học{selected.length > 0 ? ` · ${selected.length} tài liệu` : ""}</button>}
             </div>
-            {libraryView !== "history" && <nav className={styles.libraryNav} aria-label="Các khu vực kho tài liệu">
+            <nav className={styles.libraryNav} aria-label="Các khu vực kho tài liệu">
               <button aria-pressed={libraryView === "knowledge"} aria-controls="library-knowledge"
                 onClick={() => setLibraryView("knowledge")}>Tài liệu chung</button>
               <button aria-pressed={libraryView === "documents"} aria-controls="library-documents"
                 onClick={() => setLibraryView("documents")}>Tài liệu của tôi</button>
-            </nav>}
+            </nav>
             <section id="library-knowledge" className={styles.librarySection} hidden={libraryView !== "knowledge"} aria-label="Tài liệu chung">
               <DocumentRepository mode="knowledge" documents={knowledge} selected={selected} loading={loading}
                 error={knowledgeError} online={worker.localWorkerOnline ?? worker.online} uploading={uploading}
@@ -1195,24 +1363,6 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               <DocumentRepository documents={documents} selected={selected} loading={loading} error={dataError}
                 online={worker.localWorkerOnline ?? worker.online} uploading={uploading} onChoose={choose} onUpload={upload}
                 onAction={documentAction} onRefresh={refresh} />
-            </section>
-            <section id="library-history" className={styles.historyList} hidden={libraryView !== "history"} aria-label="Lịch sử hội thoại">
-              {conversations.length > 0 && <button type="button" className={styles.quietButton}
-                disabled={deleting} onClick={() => void deleteHistory()}>Xóa toàn bộ lịch sử</button>}
-              {loading ? <p className={styles.emptyText}>Đang tải lịch sử…</p>
-                : conversations.length === 0 ? <div className={styles.emptyLibrary}><h3>Chưa có hội thoại</h3><p>Các phiên học của bạn sẽ được lưu tại đây.</p></div>
-                  : conversations.map((conversation) => (
-                    <div key={conversation.id} className={styles.historyRow}>
-                      <button className={styles.historyItem} aria-current={conversation.id === conversationId ? "true" : undefined}
-                        onClick={() => openConversation(conversation.id)}>
-                        <strong>{conversation.title}</strong>
-                        <small>{new Date(conversation.created_at).toLocaleDateString("vi-VN")}</small>
-                      </button>
-                      <button type="button" className={styles.quietButton} disabled={deleting}
-                        aria-label={`Xóa cuộc trò chuyện ${conversation.title}`}
-                        onClick={() => void deleteHistory(conversation)}>Xóa</button>
-                    </div>
-                  ))}
             </section>
           </aside>
           <section id="panel-chat" data-docked={docked} className={styles.chatPanel} aria-label="Hội thoại học tập">
@@ -1931,6 +2081,88 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           </div>
         );
       })()}
+      {conversationMenu && (
+        <div
+          className={styles.recentMenu}
+          data-conversation-menu="true"
+          role="menu"
+          aria-label={`Thao tác cho ${conversationMenu.item.title}`}
+          style={{ top: conversationMenu.top, left: conversationMenu.left }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.recentMenuItem}
+            disabled={updatingConversationId === conversationMenu.item.id}
+            onClick={() => {
+              const target = conversationMenu.item;
+              setConversationMenu(null);
+              void updateConversation(target, { pinned: !target.pinned_at });
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 17v5" />
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+            <span>{conversationMenu.item.pinned_at ? "Bỏ ghim" : "Ghim"}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.recentMenuItem}
+            disabled={updatingConversationId === conversationMenu.item.id}
+            onClick={() => {
+              const target = conversationMenu.item;
+              renameCancelled.current = false;
+              setConversationMenu(null);
+              setRenamingConversation({ id: target.id, value: target.title });
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 20h9" />
+              <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />
+            </svg>
+            <span>Đổi tên</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.recentMenuItem}
+            disabled={updatingConversationId === conversationMenu.item.id}
+            onClick={() => {
+              const target = conversationMenu.item;
+              setConversationMenu(null);
+              void updateConversation(target, { unread: !target.unread });
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7" />
+              <circle cx="19" cy="5" r="2.5" fill="currentColor" stroke="none" />
+            </svg>
+            <span>{conversationMenu.item.unread ? "Đánh dấu là đã đọc" : "Đánh dấu là chưa đọc"}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.recentMenuItemDanger}
+            disabled={deleting}
+            onClick={() => {
+              const target = conversationMenu.item;
+              setConversationMenu(null);
+              void deleteHistory(target);
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 6h18" />
+              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+              <line x1="10" x2="10" y1="11" y2="17" />
+              <line x1="14" x2="14" y1="11" y2="17" />
+            </svg>
+            <span>Xoá</span>
+          </button>
+        </div>
+      )}
     </main>
   );
 }

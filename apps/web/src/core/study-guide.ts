@@ -29,14 +29,14 @@ export const guideTopics = {
   },
   history: {
     title: "Phiên học",
-    intro: "Tiếp tục câu hỏi cũ hoặc mở một phiên tạm thời.",
+    intro: "Tìm lại, ghim, đổi tên hoặc dọn các phiên học ở thanh bên trái.",
     art: "history",
     steps: [
-      "Chọn một phiên ở mục Gần đây hoặc mở Lịch sử để tìm lại hội thoại.",
-      "Trong Học tập, chọn Chat tạm thời khi muốn đặt câu hỏi mà không đưa phiên vào lịch sử.",
-      "Trong Lịch sử, bấm Xóa ở một phiên hoặc Xóa toàn bộ lịch sử. Kiểm tra lựa chọn trước khi xác nhận vì nội dung đã xóa không thể khôi phục.",
+      "Mở mục Gần đây ở thanh bên trái để tìm theo tên và quay lại các phiên học đã lưu.",
+      "Di chuột vào một phiên rồi chọn nút ba chấm dọc để Ghim lên đầu, Đổi tên, Đánh dấu chưa đọc hoặc Xóa phiên đó.",
+      "Trong Học tập, chọn Chat tạm thời khi muốn đặt câu hỏi mà không lưu vào danh sách phiên ở thanh bên.",
     ],
-    action: "Mở lịch sử",
+    action: "Mở lịch sử trò chuyện",
   },
   plans: {
     title: "Kế hoạch",

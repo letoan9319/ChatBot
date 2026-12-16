@@ -140,6 +140,16 @@ const openDirectSchema = z.object({
 }).strict();
 const readNotificationsSchema = z.object({ id: uuid.optional() }).strict();
 const emptyBodySchema = z.object({}).strict();
+const updateConversationSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120).optional(),
+    pinned: z.boolean().optional(),
+    unread: z.boolean().optional(),
+  })
+  .strict()
+  .refine((val) => val.title !== undefined || val.pinned !== undefined || val.unread !== undefined, {
+    message: "Cần ít nhất một thông tin để cập nhật.",
+  });
 
 const STUDIO_PAYLOAD_MAX_BYTES = 150_000;
 const studioPayloadSchema = z.record(z.string(), z.unknown()).refine(
@@ -1025,10 +1035,22 @@ async function handle(request: NextRequest) {
       if (method === "GET" && parts.length === 1) {
         const { data, error } = await db
           .from("conversations")
-          .select("id,title,created_at")
+          .select("id,title,created_at,pinned_at,unread")
           .is("temporary_until", null)
+          .order("pinned_at", { ascending: false, nullsFirst: false })
           .order("created_at", { ascending: false })
           .limit(100);
+        check(error);
+        return json(data);
+      }
+      if (method === "PATCH" && parts.length === 2) {
+        const value = updateConversationSchema.parse(await body());
+        const { data, error } = await db.rpc("app_update_conversation", {
+          p_conversation: uuid.parse(rawId),
+          p_title: value.title ?? null,
+          p_pinned: value.pinned ?? null,
+          p_unread: value.unread ?? null,
+        });
         check(error);
         return json(data);
       }

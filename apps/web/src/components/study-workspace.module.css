@@ -57,8 +57,157 @@
 .sidebarSearch > .navigationIcon { position: absolute; top: 8px; left: 8px; pointer-events: none; }
 .sidebarRecent input { width: 100%; min-height: 36px; padding: 6px 9px 6px 32px; border-width: 1px; border-radius: 9px; background: var(--surface); font-size: 12px; }
 .sidebarRecent p { margin: 8px 10px; font-size: 11px; line-height: 1.6; color: var(--muted); }
-.appNavigation nav .recentConversation { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 34px; padding: 7px 10px; border: 0; border-radius: 8px; font-size: 12px; font-weight: 500; }
-.recentConversation[aria-current="true"] { background: var(--primary-soft); color: var(--primary-edge); }
+.appNavigation nav .recentRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: 10px;
+  padding-right: 4px;
+  transition: background-color var(--motion-fast) ease;
+}
+.appNavigation nav .recentRow[data-active="true"] {
+  background: var(--primary-soft);
+}
+.appNavigation nav .recentRow[data-menu-open="true"] {
+  background: var(--neutral-hover);
+}
+.appNavigation nav .recentConversation {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 6px 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+}
+.recentPinIcon {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  color: var(--primary-edge);
+}
+.recentUnreadDot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--primary);
+}
+.recentTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recentRow[data-unread="true"] .recentTitle {
+  font-weight: 700;
+}
+.recentRow[data-active="true"] .recentConversation {
+  color: var(--primary-edge);
+}
+.appNavigation nav .recentMoreButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) ease, background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.recentMoreButton svg {
+  width: 15px;
+  height: 15px;
+}
+.recentRow:is(:hover, :focus-within, [data-menu-open="true"]) .recentMoreButton,
+.recentMoreButton[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.appNavigation nav .recentMoreButton:hover,
+.appNavigation nav .recentMoreButton[aria-expanded="true"] {
+  background: var(--line);
+  color: var(--text);
+}
+.recentRenameForm {
+  display: flex;
+  align-items: center;
+  padding: 2px 4px;
+}
+.recentRenameInput {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--primary-edge);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.recentMenu {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 216px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 16%);
+}
+.recentMenuItem,
+.recentMenuItemDanger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+.recentMenuItem svg,
+.recentMenuItemDanger svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+.recentMenuItem:hover {
+  background: var(--neutral-hover);
+}
+.recentMenuItemDanger {
+  color: var(--danger-ink);
+}
+.recentMenuItemDanger:hover {
+  background: color-mix(in srgb, var(--danger-ink) 10%, transparent);
+}
+@media (hover: none) {
+  .appNavigation nav .recentMoreButton {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 @media (min-width: 761px) and (max-height: 640px) {
   .appNavigation { padding-block: 12px 8px; }
   .appNavigation nav { gap: 2px; margin-top: 10px; }
@@ -319,7 +468,7 @@
 .uploadArea > p { margin: 7px 0 0; font-size: 11px; color: var(--muted); }
 .selectionHeading { display: flex; flex-shrink: 0; justify-content: space-between; gap: 8px; margin: 16px 0 8px; font-size: 11px; color: var(--muted); }
 .selectionHeading strong { color: var(--primary-edge); font-variant-numeric: tabular-nums; }
-.documentList, .historyList, .sourceScroll {
+.documentList, .sourceScroll {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -537,7 +686,7 @@
 .sourceList button > span { color: var(--secondary-ink); font-size: 11px; font-weight: 800; }
 .sourceList strong { display: block; overflow-wrap: anywhere; font-size: 12px; }
 .sourceList small { color: var(--muted); font-size: 10px; }
-.librarySection[hidden], .historyList[hidden], .popover[hidden] { display: none; }
+.librarySection[hidden], .popover[hidden] { display: none; }
 .contentGrid[hidden] { display: none; }
 .contentGrid[data-view="library"] { grid-template-columns: minmax(0, 1fr); }
 .contentGrid[data-view="library"] > .chatPanel, .contentGrid[data-view="library"] > .sourcePanel, .contentGrid[data-view="library"] > .studioPanel { display: none; }
@@ -557,8 +706,10 @@
 .shell :is(button, a):focus-visible { outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .appNavigation nav button:hover:not([aria-current="page"]), .messageTools button:hover { background: var(--neutral-hover); color: var(--primary-edge); }
+  .appNavigation nav .recentRow:hover:not([data-active="true"]) { background: var(--neutral-hover); }
+  .appNavigation nav .recentRow:hover .recentConversation { background: transparent; }
   .newSession:hover:not(:disabled) { background: var(--primary-hover); }
-  .quietButton:hover, .uploadButton:hover:not(:disabled), .historyItem:hover,
+  .quietButton:hover, .uploadButton:hover:not(:disabled),
   .statusButton:hover, .accountButton:hover, .streakButton:hover { background: var(--neutral-hover); }
   .examples button:hover, .chooseDocuments:hover { background: var(--primary-soft); border-color: var(--green-strong-line); }
   .citations :is(button, a):hover, .sourceList button:hover { border-color: var(--purple-strong-line); }
@@ -600,7 +751,7 @@
   .appNavigation nav button { flex: 1; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; min-height: 50px; padding: 5px 2px; text-align: center; font-size: 11px; border-radius: 8px; }
   .appNavigation nav button span { white-space: nowrap; }
   .appNavigation nav [data-destination="documents"] { margin-top: 0; }
-  .appNavigation nav .newChatButton, .appNavigation nav [data-destination="history"], .sidebarRecent { display: none; }
+  .appNavigation nav .newChatButton, .sidebarRecent { display: none; }
   .topbar { align-items: center; min-height: 64px; padding: 10px 16px; gap: 8px; }
   .pageHeading h1 { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mainColumn[data-view="plans"] .pageHeading h1 { font-size: 16px; white-space: normal; }
@@ -621,7 +772,7 @@
   .contentGrid[data-view="library"] > .library { padding: 14px 12px 0; }
   .libraryNav { margin-block: 12px 8px; }
   .uploadRow [data-select-trigger] { font-size: 14px; }
-  .documentSelect strong, .historyItem strong { font-size: 13px; }
+  .documentSelect strong { font-size: 13px; }
   .chatHeading { min-height: 60px; padding: 10px 14px; }
   .chatScroll { padding: 16px; }
   .welcome { padding-block: 4px; }
@@ -677,10 +828,14 @@
 .chatPanel[data-docked="false"] {
   overflow-y: auto;
 }
+.chatPanel[data-docked="false"] .chatScrollWrap {
+  flex: none;
+  margin-top: auto;
+}
 .chatPanel[data-docked="false"] .chatScroll {
   flex: none;
   padding: 20px 16px 8px;
-  margin-top: auto;
+  margin-top: 0;
   overflow: visible;
 }
 .chatPanel[data-docked="false"] .composer {

@@ -18,7 +18,13 @@ export type DocumentDetail = StudyDocument & {
   can_view_ocr: boolean;
   excerpt: { id?: string; content?: string; page: number | null; section: string | null; paragraph: number | null } | null;
 };
-export type Conversation = { id: string; title: string; created_at: string };
+export type Conversation = {
+  id: string;
+  title: string;
+  created_at: string;
+  pinned_at?: string | null;
+  unread?: boolean;
+};
 export type StudyStreak = {
   current: number;
   longest: number;
