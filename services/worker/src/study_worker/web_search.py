@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-USER_AGENT = "LearnStep/1.0 (+https://github.com/letoan9319/ChatBot)"
+USER_AGENT = "LearnStep/1.0 (+https://github.com/letoan9319/LearnStep)"
 
 _LOW_VALUE_DOMAINS = (
     "scribd.com",
