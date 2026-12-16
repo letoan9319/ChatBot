@@ -260,4 +260,46 @@ describe("StudyStudio", () => {
     ]);
     expect(readQuizPayload({ items: [{ question: "Q", options: ["1", "2"], correct: 1 }] }).items).toHaveLength(1);
   });
+
+  it("gates video creation on local worker while allowing flashcards via serverless Deploy API", () => {
+    const videoOfflineHtml = renderToStaticMarkup(
+      <StudyStudio
+        conversationId="conv-1"
+        temporary={false}
+        selectedDocuments={[]}
+        chatSubject="calculus"
+        defaultTopic="Ý nghĩa đạo hàm"
+        workerOnline
+        localWorkerOnline={false}
+        quotaBlocked={false}
+        onQuotaChanged={noop}
+        onCollapse={noop}
+        initialItems={[]}
+        initialDrawer="video"
+      />,
+    );
+    expect(videoOfflineHtml).toContain("Tính năng tạo Video giải thích cần máy xử lý cục bộ (Manim + VieNeuTTS).");
+    const videoSubmitBtn = videoOfflineHtml.match(/<button[^>]*>Tạo video<\/button>/)?.[0] ?? "";
+    expect(videoSubmitBtn).toContain("disabled");
+
+    const flashcardsServerlessHtml = renderToStaticMarkup(
+      <StudyStudio
+        conversationId="conv-1"
+        temporary={false}
+        selectedDocuments={[]}
+        chatSubject="calculus"
+        defaultTopic="Ý nghĩa đạo hàm"
+        workerOnline
+        localWorkerOnline={false}
+        quotaBlocked={false}
+        onQuotaChanged={noop}
+        onCollapse={noop}
+        initialItems={[]}
+        initialDrawer="flashcards"
+      />,
+    );
+    expect(flashcardsServerlessHtml).not.toContain("Máy xử lý AI đang tạm dừng.");
+    const flashSubmitBtn = flashcardsServerlessHtml.match(/<button[^>]*>Tạo thẻ ghi nhớ<\/button>/)?.[0] ?? "";
+    expect(flashSubmitBtn).not.toContain("disabled");
+  });
 });

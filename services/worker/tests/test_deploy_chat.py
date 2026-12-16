@@ -90,3 +90,34 @@ def test_deploy_429_respects_clamped_retry_after_and_is_retryable(monkeypatch):
         list(generate("deploy-test-key", [{"role": "user", "content": "hi"}]))
     assert clamped.value.permanent is False
     assert clamped.value.retry_after == 300
+
+
+def test_deploy_chat_formats_multimodal_question_images(monkeypatch):
+    seen = []
+
+    def post(url, *, headers, json, timeout):
+        seen.append(json)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "x = 3"}, "finish_reason": "stop"}]},
+        )
+
+    monkeypatch.setattr("study_worker.deploy_chat.httpx.post", post)
+    out = list(
+        generate(
+            "deploy-test-key",
+            [
+                {"role": "system", "content": "Tutor"},
+                {"role": "user", "content": "Giải phương trình"},
+            ],
+            question_images=["abc123", ("png456", "image/png")],
+        )
+    )
+    assert out == ["x = 3"]
+    last_msg = seen[0]["messages"][-1]
+    assert last_msg["role"] == "user"
+    assert last_msg["content"] == [
+        {"type": "text", "text": "Giải phương trình"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,abc123"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,png456"}},
+    ]

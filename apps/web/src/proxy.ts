@@ -36,6 +36,6 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     // Large-body API routes authenticate and enforce their own request size limits.
-    "/((?!api/(?:(?:groups|direct)/[^/]+/images|course/manage|practice|cards)(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!api/(?:(?:groups|direct)/[^/]+/images|conversations/[^/]+/messages|course/manage|practice|cards)(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

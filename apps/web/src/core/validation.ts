@@ -75,6 +75,17 @@ export const uploadSchema = z
     }
   });
 
+export const messageImageSchema = z
+  .object({
+    base64: z
+      .string()
+      .min(16)
+      .max(4_300_000)
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  })
+  .strict();
+
 export const messageSchema = z.object({
   question: z.string().trim().min(1).max(2000),
   documentIds: z
@@ -84,6 +95,7 @@ export const messageSchema = z.object({
   key: uuid,
   mode: z.enum(["documents", "search"]).optional(),
   subject: subjectSchema.optional(),
+  image: messageImageSchema.optional(),
 });
 export const keySchema = z.object({ key: uuid });
 

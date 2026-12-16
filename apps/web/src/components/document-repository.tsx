@@ -49,7 +49,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
       || a.name.localeCompare(b.name, "vi-VN");
   });
   const filteredActive = Boolean(query || subject !== "all" || status !== "all");
-  const uploadDisabled = !online || uploading || documents.length >= 20;
+  const uploadDisabled = uploading || documents.length >= 20;
 
   function resetFilters() {
     setQuery("");
@@ -87,7 +87,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
             </button>
           </div>
           <small>{documents.length >= 20 ? "Đã đạt giới hạn 20 tài liệu. Xóa bớt để tải thêm."
-            : !online ? "AI đang tạm dừng. Bạn vẫn có thể mở tài liệu sẵn sàng."
+            : !online ? "Máy xử lý cục bộ đang tắt · Tài liệu tải lên sẽ ở trạng thái chờ và tự động xử lý sau."
               : "PDF, DOCX · Tối đa 20 MB mỗi tệp"}</small>
         </div>}
       </div>

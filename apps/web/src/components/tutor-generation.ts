@@ -49,9 +49,9 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
   let jobId: string | null = null;
   try {
     if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
-    let job: { id: string };
+    let job: { id: string; status?: string };
     try {
-      job = await call<{ id: string }>(`conversations/${conversation}/messages`, "POST", {
+      job = await call<{ id: string; status?: string }>(`conversations/${conversation}/messages`, "POST", {
         question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
       });
     } finally {
@@ -64,8 +64,12 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
     if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
     const deadline = Date.now() + timeoutMs;
     let pollFailures = 0;
+    let firstPoll = true;
     for (;;) {
-      await wait(2500);
+      if (!(firstPoll && job.status === "completed")) {
+        await wait(2500);
+      }
+      firstPoll = false;
       if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
       let messages: Message[];
       try {

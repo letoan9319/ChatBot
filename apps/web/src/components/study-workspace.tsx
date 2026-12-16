@@ -80,8 +80,24 @@ async function api<T>(url: string, method = "GET", data?: unknown): Promise<T> {
     );
   return result;
 }
+async function fileToDirectImage(file: File): Promise<{ base64: string; mime: "image/png" | "image/jpeg" | "image/webp" }> {
+  const prepared = await prepareChatImageFile(file);
+  const bytes = new Uint8Array(await prepared.arrayBuffer());
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
+  }
+  const mime =
+    prepared.type === "image/jpeg" || prepared.type === "image/webp"
+      ? prepared.type
+      : "image/png";
+  return { base64: btoa(chunks.join("")), mime };
+}
+
 type WorkerStatus = {
   online: boolean;
+  localWorkerOnline?: boolean;
+  directDeployAvailable?: boolean;
   provider: WorkerProvider | null;
   ocrAvailable?: boolean;
   activeChat: { id: string; conversation_id: string; temporary?: boolean } | null;
@@ -370,7 +386,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       }
       if (convs.status === "fulfilled" && convs.value) setConversations(convs.value);
       if (health.status === "fulfilled") setWorker(health.value);
-      else setWorker({ online: false, provider: null, activeChat: null });
+      else setWorker({ online: false, localWorkerOnline: false, directDeployAvailable: false, provider: null, activeChat: null });
       if (history.status === "fulfilled" && history.value) {
         setMessages(history.value);
         if (history.value.length) setDocked(true);
@@ -652,8 +668,11 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     setNotice("");
     try {
       await uploadPrivateDocument(file, subject);
+      const localOnline = worker.localWorkerOnline ?? worker.online;
       setNotice(
-        "Đã nhận tài liệu. Bạn có thể theo dõi tiến trình trong thư viện.",
+        localOnline
+          ? "Đã nhận tài liệu. Bạn có thể theo dõi tiến trình trong thư viện."
+          : "Đã tải tài liệu vào hàng đợi chờ. Tài liệu sẽ tự động được xử lý khi bật máy xử lý cục bộ.",
       );
     } catch (error) {
       setNotice((error as Error).message);
@@ -696,11 +715,15 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     const epoch = conversationEpoch.current;
     const submittedDraft = question;
     const submittedImage = questionImage;
-    if (submittedImage && selected.length >= 5) {
+    const sendImageDirect = Boolean(
+      submittedImage && (worker.directDeployAvailable || worker.localWorkerOnline === false),
+    );
+    if (submittedImage && !sendImageDirect && selected.length >= 5) {
       setNotice("Hãy bỏ chọn một tài liệu để dành chỗ cho ảnh.");
       return;
     }
     let documentIds = selected;
+    let directImage: { base64: string; mime: "image/png" | "image/jpeg" | "image/webp" } | undefined;
     const isCurrent = () => conversationEpoch.current === epoch;
     sending.current = true;
     setBusy(true);
@@ -708,9 +731,14 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     try {
       if (submittedImage) {
         setReadingImage(true);
-        const imageId = await prepareQuestionImage(submittedImage, isCurrent);
-        if (!isCurrent() || !imageId) return;
-        documentIds = [...selected.filter((id) => id !== imageId), imageId];
+        if (sendImageDirect) {
+          directImage = await fileToDirectImage(submittedImage.file);
+          if (!isCurrent()) return;
+        } else {
+          const imageId = await prepareQuestionImage(submittedImage, isCurrent);
+          if (!isCurrent() || !imageId) return;
+          documentIds = [...selected.filter((id) => id !== imageId), imageId];
+        }
         setReadingImage(false);
       }
       const text = submittedDraft.trim() || "Đọc đề trong ảnh và hướng dẫn mình cách làm từng bước.";
@@ -732,7 +760,11 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
         return;
       }
       const job = await api<{ id: string; status: string }>(`conversations/${id}/messages`, "POST", {
-        question: text, documentIds, key, subject: chatSubject || undefined,
+        question: text,
+        documentIds,
+        key,
+        subject: chatSubject || undefined,
+        ...(directImage ? { image: directImage } : {}),
       });
       void refreshQuota();
       if (isCurrent()) {
@@ -1031,7 +1063,10 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
       </aside>
       <div className={styles.mainColumn} data-view={view}>
         <StudyToolbar username={username} avatar={avatar} permissions={permissions}
-          online={worker.online} loading={loading} provider={worker.provider}
+          online={worker.online}
+          localWorkerOnline={worker.localWorkerOnline}
+          directDeployAvailable={worker.directDeployAvailable}
+          loading={loading} provider={worker.provider}
           quota={liveQuota} quotaError={quotaError}
           streak={streak} streakError={streakError} onSignOut={signOut}
           onOpenConversation={openConversation} onOpenGroup={openGroup} onOpenDirectThread={openDirectThread} onOpenSettings={() => setView("settings")} onOpenGuide={openGuide}
@@ -1118,12 +1153,12 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             </nav>}
             <section id="library-knowledge" className={styles.librarySection} hidden={libraryView !== "knowledge"} aria-label="Tài liệu chung">
               <DocumentRepository mode="knowledge" documents={knowledge} selected={selected} loading={loading}
-                error={knowledgeError} online={worker.online} uploading={uploading}
+                error={knowledgeError} online={worker.localWorkerOnline ?? worker.online} uploading={uploading}
                 onChoose={choose} onUpload={upload} onAction={documentAction} onRefresh={refresh} />
             </section>
             <section id="library-documents" className={styles.librarySection} hidden={libraryView !== "documents"} aria-label="Tài liệu">
               <DocumentRepository documents={documents} selected={selected} loading={loading} error={dataError}
-                online={worker.online} uploading={uploading} onChoose={choose} onUpload={upload}
+                online={worker.localWorkerOnline ?? worker.online} uploading={uploading} onChoose={choose} onUpload={upload}
                 onAction={documentAction} onRefresh={refresh} />
             </section>
             <section id="library-history" className={styles.historyList} hidden={libraryView !== "history"} aria-label="Lịch sử hội thoại">
@@ -1474,7 +1509,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   : readingImage ? "Đang đọc ảnh…" : busy ? "Đang gửi…" : "Gửi"}
                 onStop={activeChatHere ? () => void stopChat(activeChatHere.id) : undefined}
                 tools={<>
-                  <ChatDocumentMenu selected={selected.length} canUpload={worker.online && !uploading && documents.length < 20}
+                  <ChatDocumentMenu selected={selected.length} canUpload={!uploading && documents.length < 20}
                     onChoose={() => showLibrary("knowledge")} onUpload={file => upload(file, chatSubject || "calculus")} />
                 <SelectField label="Môn học" value={chatSubject} compact disabled={busy}
                   options={[{ value: "", label: "Tất cả môn học" }, ...Object.entries(subjects).map(([value, label]) => ({ value, label }))]}
@@ -1500,7 +1535,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     if (!file) return;
                     event.preventDefault();
                     if (sending.current) return;
-                    if (temporary) {
+                    if (temporary && !worker.directDeployAvailable) {
                       setNotice("Ảnh được lưu vào kho cá nhân. Hãy mở cuộc trò chuyện thường để gửi ảnh.");
                       return;
                     }
@@ -1547,7 +1582,12 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                     )}
                     <div className={styles.questionAttachmentMeta}>
                       <strong>{questionImage.file.name || "Ảnh từ clipboard"}</strong>
-                      <small>{Math.max(1, Math.round(questionImage.file.size / 1024))} KB · Lưu vào kho cá nhân khi gửi</small>
+                      <small>
+                        {Math.max(1, Math.round(questionImage.file.size / 1024))} KB ·{" "}
+                        {worker.directDeployAvailable
+                          ? "Gửi trực tiếp tới AI · Không tốn bộ nhớ kho tài liệu"
+                          : "Lưu vào kho cá nhân khi gửi"}
+                      </small>
                     </div>
                     <button
                       type="button"
@@ -1615,6 +1655,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   chatSubject={chatSubject}
                   defaultTopic={studioDefaultTopic}
                   workerOnline={worker.online}
+                  localWorkerOnline={worker.localWorkerOnline ?? worker.online}
                   quotaBlocked={quotaBlocked}
                   onQuotaChanged={() => void refreshQuota()}
                   onCollapse={() => {

@@ -41,6 +41,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-public-key";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "test-only";
+  delete process.env.DEPLOY_API_KEY;
   mocks.getUser.mockResolvedValue({
     data: { user: { id: "authenticated-owner" } },
   });
@@ -360,7 +361,14 @@ describe("API authorization and asynchronous boundaries", () => {
     }) }) }) });
     const response = await GET(request("status"));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ online: true, ocrAvailable: true, provider: "openrouter", activeChat: null });
+    expect(await response.json()).toEqual({
+      online: true,
+      localWorkerOnline: true,
+      directDeployAvailable: false,
+      ocrAvailable: true,
+      provider: "openrouter",
+      activeChat: null,
+    });
     mocks.rpc.mockImplementation(async (name: string) => ({
       data: name === "app_ai_provider" ? "ollama_with_openrouter_fallback" : name === "app_worker_online", error: null,
     }));
@@ -1109,5 +1117,97 @@ describe("API authorization and asynchronous boundaries", () => {
     mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
     expect((await POST(request(`direct/${id}/read`, {}))).status).toBe(200);
     expect(mocks.rpc).toHaveBeenLastCalledWith("app_mark_direct_read", { p_thread: id });
+  });
+
+  it("handles direct serverless chat + image payloads and exposes directDeploy status when DEPLOY_API_KEY is set", async () => {
+    process.env.DEPLOY_API_KEY = "deploy-test-key";
+    const originalFetch = globalThis.fetch;
+    try {
+      // Status reflects directDeployAvailable even when local worker heartbeat is offline.
+      mocks.rpc
+        .mockResolvedValueOnce({ data: false, error: null })
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({ data: false, error: null });
+      mocks.from.mockReturnValue({
+        select: () => ({
+          eq: () => ({
+            in: () => ({
+              limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+            }),
+          }),
+        }),
+      });
+      const statusRes = await GET(request("status"));
+      expect(statusRes.status).toBe(200);
+      expect(await statusRes.json()).toMatchObject({
+        online: true,
+        localWorkerOnline: false,
+        directDeployAvailable: true,
+        ocrAvailable: true,
+        provider: "deploy",
+      });
+
+      // Rejects spoofed image bytes before hitting database.
+      const fakePng = Buffer.from("not-a-png-header-bytes").toString("base64");
+      const badImgRes = await POST(
+        request(`conversations/${id}/messages`, {
+          question: "Đọc ảnh",
+          documentIds: [],
+          key: id,
+          image: { base64: fakePng, mime: "image/png" },
+        }),
+      );
+      expect(badImgRes.status).toBe(400);
+
+      // Valid PNG image calls app_begin_direct_chat -> context -> Deploy API -> app_complete_direct_chat.
+      const validPng = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(24, 2),
+      ]).toString("base64");
+      const jobId = "618b12a1-0c59-45a3-bd28-5304d98b92e9";
+      const userMsgId = "718b12a1-0c59-45a3-bd28-5304d98b92e9";
+      mocks.rpc
+        .mockResolvedValueOnce({ data: { id: jobId, already_exists: false, user_message_id: userMsgId }, error: null })
+        .mockResolvedValueOnce({ data: { history: [], chunks: [] }, error: null })
+        .mockResolvedValueOnce({ data: { id: jobId, status: "completed" }, error: null });
+
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: "Kết quả từ ảnh là $x = 5$." }, finish_reason: "stop" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ) as typeof fetch;
+
+      const okRes = await POST(
+        request(`conversations/${id}/messages`, {
+          question: "Giải phương trình trong ảnh",
+          documentIds: [],
+          key: id,
+          subject: "calculus",
+          image: { base64: validPng, mime: "image/png" },
+        }),
+      );
+      expect(okRes.status).toBe(202);
+      expect(await okRes.json()).toEqual({ id: jobId, status: "completed" });
+      expect(mocks.rpc).toHaveBeenCalledWith("app_begin_direct_chat", {
+        p_conversation: id,
+        p_question: "Giải phương trình trong ảnh",
+        p_documents: [],
+        p_key: id,
+        p_mode: "library",
+        p_subject: "calculus",
+        p_has_image: true,
+      });
+      expect(mocks.rpc).toHaveBeenLastCalledWith("app_complete_direct_chat", {
+        p_job: jobId,
+        p_content: "Kết quả từ ảnh là $x = 5$.",
+        p_status: "completed",
+        p_error: null,
+        p_sources: [],
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete process.env.DEPLOY_API_KEY;
+    }
   });
 });

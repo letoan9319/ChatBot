@@ -16,6 +16,32 @@ LOG = logging.getLogger("study_worker")
 CHAT_URL = "https://api-cdn.deploy.com/api/v1/chat/completions"
 
 
+def _attach_question_images(messages, question_images):
+    if not question_images or not messages:
+        return messages
+    image_parts = []
+    for entry in question_images:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            b64, mime = entry
+        else:
+            b64, mime = entry, "image/jpeg"
+        if not isinstance(b64, str) or not b64:
+            continue
+        chosen_mime = mime if isinstance(mime, str) and mime.startswith("image/") else "image/jpeg"
+        image_parts.append(
+            {"type": "image_url", "image_url": {"url": f"data:{chosen_mime};base64,{b64}"}}
+        )
+    if not image_parts:
+        return messages
+    last = messages[-1]
+    raw_content = last.get("content", "")
+    if isinstance(raw_content, list):
+        parts = [*raw_content, *image_parts]
+    else:
+        parts = [{"type": "text", "text": str(raw_content)}, *image_parts]
+    return [*messages[:-1], {**last, "content": parts}]
+
+
 def generate(
     api_key,
     messages,
@@ -25,6 +51,7 @@ def generate(
     chat_url=None,
     reasoning_effort="medium",
     max_output_tokens=None,
+    question_images=(),
 ):
     if not api_key:
         raise ProviderError("Worker chưa được cấu hình DEPLOY_API_KEY.", permanent=True)
@@ -39,6 +66,7 @@ def generate(
 
     target_url = chat_url or CHAT_URL
     headers = {"Authorization": f"Bearer {api_key}"}
+    formatted_messages = _attach_question_images(messages, question_images)
 
     def _post(selected_effort: str):
         return httpx.post(
@@ -46,7 +74,7 @@ def generate(
             headers=headers,
             json={
                 "model": model or DEEPSEEK_FLASH,
-                "messages": messages,
+                "messages": formatted_messages,
                 "stream": False,
                 "max_completion_tokens": max_tokens,
                 "reasoning_effort": selected_effort,

@@ -482,3 +482,17 @@ def test_deploy_structured_study_uses_low_reasoning_and_expanded_token_budget(mo
     assert seen[-1]["max_output_tokens"] == 12288
     assert value.last_generation_provider == "deploy"
     assert value._consecutive_failures == 0
+
+
+def test_deploy_fallback_forwards_question_images_and_exposes_vision(monkeypatch):
+    seen = []
+
+    def fake_deploy(api_key, messages, **kwargs):
+        seen.append(kwargs)
+        yield "Ảnh cho thấy x = 2 [S1]"
+
+    monkeypatch.setattr("study_worker.deploy_chat.generate", fake_deploy)
+    value = deploy_models(lambda *_args, **_kwargs: pytest.fail("local should not run"))
+    assert value.supports_question_vision is True
+    assert "".join(value.generate([{"role": "user", "content": "q"}], question_images=["img-b64"])) == "Ảnh cho thấy x = 2 [S1]"
+    assert seen[-1]["question_images"] == ["img-b64"]

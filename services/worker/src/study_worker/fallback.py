@@ -123,7 +123,7 @@ class DeployFallbackModels:
 
     @property
     def supports_question_vision(self):
-        return self.local.supports_question_vision
+        return bool(self.settings.deploy_api_key) or self.local.supports_question_vision
 
     @property
     def supports_thinking_stream(self):
@@ -218,6 +218,7 @@ class DeployFallbackModels:
                 chat_url=self.settings.deploy_chat_url or None,
                 reasoning_effort=selected_effort,
                 max_output_tokens=selected_max_tokens,
+                question_images=question_images,
             ):
                 if chunk:
                     saw_content = True

@@ -14,6 +14,14 @@ import {
   isR2Configured,
 } from "@/core/r2-storage";
 import { profileSchema, USERNAME_HELP } from "@/core/profile";
+import {
+  callDeployDirect,
+  DeployDirectError,
+  isDirectDeployConfigured,
+  validateImageAttachment,
+  type DirectChatChunk,
+  type DirectChatHistoryItem,
+} from "@/core/deploy-direct";
 import { avatarIds, stickerIds } from "@/core/pixel-packs";
 import { checkMutationRequest, readJsonBody, RequestError } from "@/core/request-security";
 import { appRoles, extractRoleNames, resolveUserPermissions } from "@/core/roles";
@@ -264,10 +272,11 @@ async function handle(request: NextRequest) {
       );
     }
     const imagePost = request.method === "POST" && /^\/api\/(?:groups|direct)\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
+    const chatMessagePost = request.method === "POST" && /^\/api\/conversations\/[^/]+\/messages\/?$/.test(request.nextUrl.pathname);
     // Reviewed lectures, answered practice tests, card batches, and Studio items can exceed 16 KB JSON.
     const lessonPost = request.method === "POST"
       && /^\/api\/(?:course\/manage|practice|cards|studio\/items|studio\/[^/]+\/update)\/?$/.test(request.nextUrl.pathname);
-    const bodyLimit = imagePost ? 710_000 : lessonPost ? LESSON_JSON_BYTES : undefined;
+    const bodyLimit = imagePost ? 710_000 : chatMessagePost ? 4_600_000 : lessonPost ? LESSON_JSON_BYTES : undefined;
     if (request.method !== "GET") checkMutationRequest(request, bodyLimit);
     const db = await sessionClient();
     const {
@@ -280,7 +289,7 @@ async function handle(request: NextRequest) {
       .filter(Boolean);
     const [resource, rawId, action] = parts;
     const method = request.method;
-    const body = () => readJsonBody(request, lessonPost ? LESSON_JSON_BYTES : undefined);
+    const body = () => readJsonBody(request, bodyLimit);
     if (resource === "admin" || (resource === "documents" && action === "ocr")) {
       const { data: roleRows, error: roleError } = await db
         .from("user_roles")
@@ -792,10 +801,18 @@ async function handle(request: NextRequest) {
         : null;
       const activeConversationId =
         typeof activePayload?.conversation_id === "string" ? activePayload.conversation_id : null;
+      const localOnline = Boolean(data);
+      const directDeploy = isDirectDeployConfigured();
       return json({
-        online: Boolean(data),
-        ocrAvailable: ocrAvailable === true,
-        provider: ["openrouter", "ollama", "ollama_with_openrouter_fallback", "deploy", "deploy_with_ollama_fallback"].includes(provider) ? provider : null,
+        online: localOnline || directDeploy,
+        localWorkerOnline: localOnline,
+        directDeployAvailable: directDeploy,
+        ocrAvailable: ocrAvailable === true || directDeploy,
+        provider: localOnline
+          ? (["openrouter", "ollama", "ollama_with_openrouter_fallback", "deploy", "deploy_with_ollama_fallback"].includes(provider) ? provider : null)
+          : directDeploy
+            ? "deploy"
+            : null,
         activeChat: active && activeConversationId
           ? { id: active.id, conversation_id: activeConversationId, ...(activePayload?.temporary ? { temporary: true } : {}) }
           : null,
@@ -1052,7 +1069,90 @@ async function handle(request: NextRequest) {
         }
         if (method === "POST") {
           const value = messageSchema.parse(await body());
+          if (value.image) {
+            validateImageAttachment(value.image);
+          }
           const retrievalMode = value.mode === "search" ? "search" : value.documentIds.length ? "documents" : "library";
+          const directConfigured = isDirectDeployConfigured();
+          let useDirectServerless = Boolean(value.image);
+          if (!useDirectServerless && directConfigured) {
+            const { data: localOnline, error: onlineError } = await db.rpc("app_worker_online");
+            check(onlineError);
+            useDirectServerless = !localOnline;
+          }
+
+          if (useDirectServerless) {
+            if (!directConfigured) {
+              throw new ApiError(
+                503,
+                "Chế độ gửi ảnh trực tiếp và trả lời không cần worker cần biến DEPLOY_API_KEY trên máy chủ.",
+                "WORKER_OFFLINE",
+              );
+            }
+            const { data: began, error: beginError } = await db.rpc("app_begin_direct_chat", {
+              p_conversation: id,
+              p_question: value.question,
+              p_documents: value.documentIds,
+              p_key: value.key,
+              p_mode: retrievalMode,
+              p_subject: value.subject ?? null,
+              p_has_image: Boolean(value.image),
+            });
+            if (beginError) {
+              const limited = await rateLimitResponse(db, beginError);
+              if (limited) return limited;
+            }
+            check(beginError);
+            const begun = began as { id: string; already_exists?: boolean; user_message_id?: string };
+            if (begun.already_exists) {
+              return json(begun, 202);
+            }
+
+            try {
+              const { data: ctxData, error: ctxError } = await db.rpc("app_fetch_direct_chat_context", {
+                p_conversation: id,
+                p_documents: value.documentIds,
+              });
+              check(ctxError);
+              const ctx = (ctxData ?? {}) as {
+                history?: DirectChatHistoryItem[];
+                chunks?: DirectChatChunk[];
+              };
+              const generated = await callDeployDirect({
+                question: value.question,
+                history: Array.isArray(ctx.history) ? ctx.history : [],
+                chunks: Array.isArray(ctx.chunks) ? ctx.chunks : [],
+                subject: value.subject ?? null,
+                image: value.image,
+                excludeMessageId: begun.user_message_id,
+              });
+              const { data: finished, error: finishError } = await db.rpc("app_complete_direct_chat", {
+                p_job: begun.id,
+                p_content: generated.content,
+                p_status: "completed",
+                p_error: null,
+                p_sources: generated.usedSources,
+              });
+              check(finishError);
+              return json(finished, 202);
+            } catch (directError) {
+              const errorMessage =
+                directError instanceof Error ? directError.message : "API Deploy chưa hoàn tất yêu cầu.";
+              try {
+                await db.rpc("app_complete_direct_chat", {
+                  p_job: begun.id,
+                  p_content: "",
+                  p_status: "failed",
+                  p_error: errorMessage.slice(0, 300),
+                  p_sources: [],
+                });
+              } catch {
+                // Ignore cleanup failure so original error reaches caller.
+              }
+              throw directError;
+            }
+          }
+
           const { data, error } = await db.rpc("app_send_message", {
             p_conversation: id,
             p_question: value.question,
@@ -1226,8 +1326,14 @@ async function handle(request: NextRequest) {
         },
         400,
       );
-    if (error instanceof ApiError || error instanceof RequestError)
-      return json({ error: error.message, ...(error instanceof ApiError && error.code ? { code: error.code } : {}) }, error.status);
+    if (error instanceof ApiError || error instanceof RequestError || error instanceof DeployDirectError)
+      return json(
+        {
+          error: error.message,
+          ...(("code" in error && error.code) ? { code: error.code } : {}),
+        },
+        error.status,
+      );
     return json(
       { error: "Dịch vụ tạm thời không khả dụng. Vui lòng thử lại." },
       500,

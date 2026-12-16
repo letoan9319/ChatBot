@@ -102,5 +102,30 @@ describe("StudyToolbar role gating", () => {
       />,
     );
     expect(withLeading).toContain('aria-label="Mở thanh bên trái"');
+
+    const hybridServerless = renderToStaticMarkup(
+      <StudyToolbar
+        username="minh_anh"
+        avatar={null}
+        permissions={resolveUserPermissions([])}
+        online
+        localWorkerOnline={false}
+        directDeployAvailable
+        loading={false}
+        provider="deploy"
+        quota={null}
+        streak={null}
+        streakError=""
+        title="Trợ giảng LearnStep"
+        subtitle=""
+        onSignOut={noopAsync}
+        onOpenConversation={noop}
+        onOpenGroup={noop}
+        onOpenSettings={noop}
+        onOpenGuide={noop}
+      />,
+    );
+    expect(hybridServerless).toContain("Chat AI, đọc ảnh trực tiếp, tạo thẻ ghi nhớ và bài kiểm tra đang hoạt động qua API Deploy.");
+    expect(hybridServerless).toContain("Xử lý tài liệu PDF/DOCX tải lên và tạo Video giải thích sẽ tự động chạy khi bật máy xử lý cục bộ.");
   });
 });

@@ -189,6 +189,7 @@ export function StudyStudio({
   chatSubject,
   defaultTopic,
   workerOnline,
+  localWorkerOnline,
   quotaBlocked,
   onQuotaChanged,
   onCollapse,
@@ -202,6 +203,7 @@ export function StudyStudio({
   chatSubject: Subject | "";
   defaultTopic: string;
   workerOnline: boolean;
+  localWorkerOnline?: boolean;
   quotaBlocked: boolean;
   onQuotaChanged: () => void;
   onCollapse: () => void;
@@ -209,6 +211,7 @@ export function StudyStudio({
   initialDrawer?: StudioItemKind | null;
   initialViewerItem?: StudioItem | null;
 }) {
+  const effectiveLocalOnline = localWorkerOnline ?? workerOnline;
   const [items, setItems] = useState<StudioItem[]>(() => initialItems ?? []);
   const [loading, setLoading] = useState(() => initialItems === undefined);
   const [listError, setListError] = useState("");
@@ -362,7 +365,7 @@ export function StudyStudio({
 
   async function handleGenerateVideo() {
     const cleanTopic = topic.trim();
-    if (!cleanTopic || submittingVideo || hasActiveVideo || !workerOnline || quotaBlocked) return;
+    if (!cleanTopic || submittingVideo || hasActiveVideo || !effectiveLocalOnline || quotaBlocked) return;
     setSubmittingVideo(true);
     setDrawerError("");
     try {
@@ -659,7 +662,7 @@ export function StudyStudio({
             </span>
             <span className={styles.tileText}>
               <strong>Video giải thích</strong>
-              <span>Hoạt ảnh Manim và giọng đọc VieNeuTTS (MP4)</span>
+              <span>{effectiveLocalOnline ? "Hoạt ảnh Manim và giọng đọc VieNeuTTS (MP4)" : "Cần bật máy xử lý cục bộ (Manim + VieNeuTTS)"}</span>
             </span>
           </button>
 
@@ -834,12 +837,17 @@ export function StudyStudio({
               </label>
             )}
 
-            {!workerOnline && (
+            {activeDrawer === "video" && !effectiveLocalOnline && (
+              <p className={styles.drawerError}>
+                Tính năng tạo Video giải thích cần máy xử lý cục bộ (Manim + VieNeuTTS). Khi bật worker trên máy, bạn có thể tạo video ngay tại đây.
+              </p>
+            )}
+            {activeDrawer !== "video" && !workerOnline && (
               <p className={styles.drawerError}>
                 Máy xử lý AI đang tạm dừng. Vui lòng đợi kết nối sẵn sàng trước khi tạo.
               </p>
             )}
-            {workerOnline && quotaBlocked && (
+            {(activeDrawer === "video" ? effectiveLocalOnline : workerOnline) && quotaBlocked && (
               <p className={styles.drawerError}>
                 Tài khoản đang tạm chạm hạn mức AI. Hãy đợi lượt hồi phục rồi thử lại.
               </p>
@@ -871,7 +879,7 @@ export function StudyStudio({
                 <button
                   type="button"
                   className={styles.primaryButton}
-                  disabled={!topic.trim() || !workerOnline || quotaBlocked || submittingVideo || hasActiveVideo}
+                  disabled={!topic.trim() || !effectiveLocalOnline || quotaBlocked || submittingVideo || hasActiveVideo}
                   onClick={() => void handleGenerateVideo()}
                 >
                   {submittingVideo ? "Đang xếp hàng…" : "Tạo video"}

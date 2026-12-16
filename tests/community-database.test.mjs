@@ -60,6 +60,7 @@ before(async () => {
     "202612160001_deploy_fallback_and_ai_quota.sql",
     "202612160002_studio_items_and_video.sql",
     "202612160003_group_chat_and_direct_messages.sql",
+    "202612160004_serverless_deploy_and_pending_uploads.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1706,4 +1707,109 @@ test("direct messages enforce participant RLS, canonical threads, unread counts,
   assert.equal(allDm.length, 3);
   const beforeLast = await rpc(bob, "app_direct_messages", [threadA.id, stickerDm.created_at]);
   assert.equal(beforeLast.length, 2);
+});
+
+test("offline allows pending PDF/DOCX uploads and direct serverless chat while video stays worker-gated", async () => {
+  const alice = await learner("srv_alice");
+  const bob = await learner("srv_bob");
+  const admin = await learner("srv_admin");
+  await db.query("insert into user_roles(user_id,role) values($1,'admin')", [admin]);
+
+  // No active worker heartbeat (local worker offline).
+  await db.query("delete from worker_heartbeats");
+
+  // Video generation still requires an online worker.
+  const conv = await rpc(alice, "app_create_conversation", [randomUUID()]);
+  await assert.rejects(
+    rpc(alice, "app_enqueue_studio_video", [conv, "Đạo hàm", "Giải thích đạo hàm", "calculus", [], "m", null, randomUUID()]),
+    /WORKER_OFFLINE/,
+  );
+
+  // Legacy image documents still require OCR worker when offline, while PDF/DOCX queue cleanly.
+  await assert.rejects(
+    rpc(alice, "app_upload_intent", ["Ảnh câu hỏi - q.png", 1024, "calculus", randomUUID(), "r2"]),
+    /WORKER_OFFLINE/,
+  );
+  const pendingDoc = await rpc(alice, "app_upload_intent", ["lecture.pdf", 2048, "calculus", randomUUID(), "r2"]);
+  assert.equal(pendingDoc.status, "uploading");
+  const queuedJob = await rpc(alice, "app_enqueue_document", [pendingDoc.id, "complete", randomUUID()]);
+  assert.equal(queuedJob.kind, "ingest");
+  assert.equal(queuedJob.status, "queued");
+  const docRow = (await db.query("select status from documents where id=$1", [pendingDoc.id])).rows[0];
+  assert.equal(docRow.status, "queued");
+
+  // Prepare an already-ready own doc and an unrelated private doc from Bob.
+  const readyDoc = await repositoryDocument(alice, "ready");
+  const foreignDoc = await repositoryDocument(bob, "ready");
+
+  // Direct serverless chat works while worker is offline, isolates documents, awards streak, and logs quota.
+  await assert.rejects(
+    rpc(alice, "app_begin_direct_chat", [conv, "Hỏi ké", [foreignDoc.id], randomUUID(), "documents", "calculus", false]),
+    /INVALID_DOCUMENTS/,
+  );
+  await assert.rejects(
+    rpc(bob, "app_begin_direct_chat", [conv, "Hội thoại người khác", [], randomUUID(), "library", null, false]),
+    /NOT_FOUND/,
+  );
+
+  const reqKey = randomUUID();
+  const started = await rpc(alice, "app_begin_direct_chat", [
+    conv, "Giải thích $f'(x)$", [readyDoc.id], reqKey, "documents", "calculus", true,
+  ]);
+  assert.equal(started.already_exists, false);
+  assert.equal(started.status, "running");
+  assert.equal((await rpc(alice, "app_get_streak")).today_completed, true);
+
+  // Idempotent retry returns already_exists=true; mismatched payload rejects.
+  const replay = await rpc(alice, "app_begin_direct_chat", [
+    conv, "Giải thích $f'(x)$", [readyDoc.id], reqKey, "documents", "calculus", true,
+  ]);
+  assert.equal(replay.already_exists, true);
+  assert.equal(replay.id, started.id);
+  await assert.rejects(
+    rpc(alice, "app_begin_direct_chat", [conv, "Khác", [readyDoc.id], reqKey, "documents", "calculus", true]),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+
+  // Concurrent direct chat is blocked by CHAT_BUSY until completed.
+  await assert.rejects(
+    rpc(alice, "app_begin_direct_chat", [conv, "Hỏi thêm", [], randomUUID(), "library", null, false]),
+    /CHAT_BUSY/,
+  );
+
+  const ctx = await rpc(alice, "app_fetch_direct_chat_context", [conv, [readyDoc.id]]);
+  assert.equal(ctx.history.length, 1);
+  assert.equal(ctx.chunks.length, 1);
+  assert.equal(ctx.chunks[0].id, readyDoc.chunk);
+
+  // Foreign user cannot fetch context or complete Alice's job; forged chunk citations are ignored.
+  await assert.rejects(rpc(bob, "app_fetch_direct_chat_context", [conv, []]), /NOT_FOUND/);
+  await assert.rejects(rpc(bob, "app_complete_direct_chat", [started.id, "Giả mạo", "completed", null, []]), /NOT_FOUND/);
+
+  const finished = await rpc(alice, "app_complete_direct_chat", [
+    started.id,
+    "Đạo hàm là 2x [S1].",
+    "completed",
+    null,
+    [
+      { label: "S1", chunk_id: readyDoc.chunk, document_id: readyDoc.id },
+      { label: "S2", chunk_id: foreignDoc.chunk, document_id: foreignDoc.id },
+    ],
+  ]);
+  assert.equal(finished.status, "completed");
+
+  const sources = (await db.query("select label, document_id from message_sources where message_id=$1", [started.message_id])).rows;
+  assert.deepEqual(sources, [{ label: "S1", document_id: readyDoc.id }]);
+
+  // Shared burst rate limit triggers across direct chat calls; admin remains exempt.
+  await assert.rejects(
+    rpc(alice, "app_begin_direct_chat", [conv, "Gửi dồn", [], randomUUID(), "library", null, false]),
+    /RATE_LIMIT_BURST/,
+  );
+  const adminConv = await rpc(admin, "app_create_conversation", [randomUUID()]);
+  const a1 = await rpc(admin, "app_begin_direct_chat", [adminConv, "Q1", [], randomUUID(), "library", null, false]);
+  await rpc(admin, "app_complete_direct_chat", [a1.id, "A1", "completed", null, []]);
+  const a2 = await rpc(admin, "app_begin_direct_chat", [adminConv, "Q2", [], randomUUID(), "library", null, false]);
+  await rpc(admin, "app_complete_direct_chat", [a2.id, "A2", "completed", null, []]);
+  assert.equal(a2.already_exists, false);
 });

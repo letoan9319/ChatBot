@@ -15,11 +15,13 @@ import styles from "./study-workspace.module.css";
 
 type Panel = "streak" | "status" | "quota" | "account";
 
-export function StudyToolbar({ username, avatar, permissions, online, loading, provider, quota = null, quotaError = "", streak, streakError, title, subtitle, showStreak = true, leadingAction, onSignOut, onOpenConversation, onOpenGroup, onOpenDirectThread, onOpenSettings, onOpenGuide }: {
+export function StudyToolbar({ username, avatar, permissions, online, localWorkerOnline, directDeployAvailable, loading, provider, quota = null, quotaError = "", streak, streakError, title, subtitle, showStreak = true, leadingAction, onSignOut, onOpenConversation, onOpenGroup, onOpenDirectThread, onOpenSettings, onOpenGuide }: {
   username: string;
   avatar: AvatarId | null;
   permissions: UserPermissions;
   online: boolean;
+  localWorkerOnline?: boolean;
+  directDeployAvailable?: boolean;
   loading: boolean;
   provider: WorkerProvider | string | null;
   quota?: AiQuota | null;
@@ -114,8 +116,10 @@ export function StudyToolbar({ username, avatar, permissions, online, loading, p
       <section id="toolbar-status-panel" className={styles.popover} hidden={panel !== "status"} aria-label="Trạng thái trợ giảng">
         <strong>{status}</strong>
         <p>{loading ? "Đang kiểm tra kết nối với trợ giảng."
-          : online ? "Bạn có thể tải tài liệu và đặt câu hỏi."
-            : "Máy xử lý AI chưa kết nối. Bạn vẫn có thể xem lại hội thoại. Tài liệu và câu hỏi đang chờ sẽ tiếp tục khi máy hoạt động."}</p>
+          : online && localWorkerOnline === false && directDeployAvailable
+            ? "Chat AI, đọc ảnh trực tiếp, tạo thẻ ghi nhớ và bài kiểm tra đang hoạt động qua API Deploy. Xử lý tài liệu PDF/DOCX tải lên và tạo Video giải thích sẽ tự động chạy khi bật máy xử lý cục bộ."
+            : online ? "Bạn có thể tải tài liệu và đặt câu hỏi."
+              : "Máy xử lý AI chưa kết nối. Bạn vẫn có thể xem lại hội thoại. Tài liệu và câu hỏi đang chờ sẽ tiếp tục khi máy hoạt động."}</p>
         {provider === "deploy" && <p>AI sử dụng API Deploy để trả lời; embedding tài liệu và nhận dạng ảnh vẫn chạy cục bộ.
           Chỉ dùng tài liệu thử nghiệm không chứa thông tin nhạy cảm.</p>}
         {provider === "deploy_with_ollama_fallback" && <p>AI ưu tiên API Deploy và tự động chuyển về model cục bộ (Ollama)
