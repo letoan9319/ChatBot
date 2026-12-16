@@ -12,8 +12,12 @@ SOURCE_RESERVE_TOKENS = 1400
 RESEARCH_INPUT_TOKENS = 6200
 RESEARCH_OUTPUT_TOKENS = 5000
 RESEARCH_CONTEXT_TOKENS = 16384
+DEPLOY_CHAT_OUTPUT_TOKENS = 4096
+DEPLOY_RESEARCH_OUTPUT_TOKENS = 8192
 
-DEEPSEEK_FLASH = "deepseek-ai/deepseek-v4.1-flash-1017"
+DEEPSEEK_FLASH = "deepseek-ai/deepseek-v4.1-flash-1214"
+VALID_DEPLOY_REASONING_EFFORTS = ("none", "low", "medium", "high", "max")
+VALID_VIDEO_QUALITIES = ("l", "m", "h")
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -71,8 +75,11 @@ class Settings:
     r2_endpoint: str = ""
     deploy_chat_model: str = DEEPSEEK_FLASH
     deploy_chat_url: str = ""
+    deploy_reasoning_effort: str = "medium"
     deploy_cb_failure_threshold: int = 3
     deploy_cb_cooldown_seconds: float = 45.0
+    video_pipeline_python: str = ""
+    video_pipeline_quality: str = ""
 
     @property
     def r2_configured(self):
@@ -117,9 +124,33 @@ class Settings:
         deploy_api_key = os.getenv("DEPLOY_API_KEY", "").strip()
         deploy_chat_model = os.getenv("DEPLOY_CHAT_MODEL", DEEPSEEK_FLASH).strip() or DEEPSEEK_FLASH
         deploy_chat_url = os.getenv("DEPLOY_CHAT_URL", "").strip().rstrip("/")
+        deploy_reasoning_effort = (os.getenv("DEPLOY_REASONING_EFFORT", "medium").strip().lower() or "medium")
+        if deploy_reasoning_effort not in VALID_DEPLOY_REASONING_EFFORTS:
+            raise ValueError(
+                f"DEPLOY_REASONING_EFFORT must be one of {VALID_DEPLOY_REASONING_EFFORTS}."
+            )
         deploy_cb_failure_threshold = int(os.getenv("DEPLOY_CB_FAILURE_THRESHOLD", "3"))
         deploy_cb_cooldown_seconds = float(os.getenv("DEPLOY_CB_COOLDOWN_SECONDS", "45"))
-        if remote and chat_model == "deepseek/deepseek-v4.1-flash-1017":
+        raw_vp_python = os.getenv("VIDEO_PIPELINE_PYTHON", "").strip()
+        if raw_vp_python:
+            video_pipeline_python = resolve_local_path(raw_vp_python)
+        else:
+            default_vp = next(
+                (
+                    candidate
+                    for candidate in (
+                        REPO_ROOT / "services" / "video_pipeline" / ".venv" / "Scripts" / "python.exe",
+                        REPO_ROOT / "services" / "video_pipeline" / ".venv" / "bin" / "python",
+                    )
+                    if candidate.is_file()
+                ),
+                None,
+            )
+            video_pipeline_python = str(default_vp) if default_vp else ""
+        video_pipeline_quality = os.getenv("VIDEO_PIPELINE_QUALITY", "").strip().lower()
+        if video_pipeline_quality and video_pipeline_quality not in VALID_VIDEO_QUALITIES:
+            raise ValueError(f"VIDEO_PIPELINE_QUALITY must be one of {VALID_VIDEO_QUALITIES}.")
+        if remote and chat_model in ("deepseek/deepseek-v4.1-flash-1017", "deepseek-ai/deepseek-v4.1-flash-1017"):
             if not deploy_api_key:
                 raise ValueError("CHAT_MODEL is the legacy DeepSeek ID. Set DEPLOY_API_KEY to use Deploy.com.")
             chat_model = DEEPSEEK_FLASH
@@ -170,8 +201,11 @@ class Settings:
             r2_endpoint=r2_endpoint,
             deploy_chat_model=deploy_chat_model,
             deploy_chat_url=deploy_chat_url,
+            deploy_reasoning_effort=deploy_reasoning_effort,
             deploy_cb_failure_threshold=deploy_cb_failure_threshold,
             deploy_cb_cooldown_seconds=deploy_cb_cooldown_seconds,
+            video_pipeline_python=video_pipeline_python,
+            video_pipeline_quality=video_pipeline_quality,
         )
         if settings.r2_configured:
             parsed_r2 = urlparse(settings.r2_endpoint)

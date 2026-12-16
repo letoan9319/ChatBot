@@ -10,6 +10,7 @@ def _clear_video_env(monkeypatch) -> None:
         "VIDEO_LLM_BASE_URL",
         "VIDEO_LLM_API_KEY",
         "VIDEO_LLM_MODEL",
+        "VIDEO_LLM_REASONING_EFFORT",
         "VIDEO_TTS_PROVIDER",
         "VIDEO_VIENEU_VOICE",
         "VIDEO_VIENEU_DEVICE",
@@ -84,3 +85,17 @@ def test_load_config_reads_tts_and_quality_overrides(tmp_path: Path, monkeypatch
     assert cfg.vieneu_voice == "Trúc Ly"
     assert cfg.vieneu_device == "cpu"
     assert cfg.default_quality == "m"
+    assert cfg.llm_reasoning_effort == "medium"
+
+
+def test_load_config_reads_reasoning_effort_override(tmp_path: Path, monkeypatch) -> None:
+    _clear_video_env(monkeypatch)
+    pipeline_dir = tmp_path / "services" / "video_pipeline"
+    pipeline_dir.mkdir(parents=True)
+    (pipeline_dir / ".env").write_text("VIDEO_LLM_REASONING_EFFORT=low\n", encoding="utf-8")
+
+    monkeypatch.setattr(config_mod, "PIPELINE_ROOT", pipeline_dir)
+    monkeypatch.setattr(config_mod, "REPO_ROOT", tmp_path)
+
+    cfg = config_mod.load_config()
+    assert cfg.llm_reasoning_effort == "low"

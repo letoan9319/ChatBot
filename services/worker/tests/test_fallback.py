@@ -314,6 +314,8 @@ def test_deploy_settings_load_defaults_fallback_and_preserves_bge_profile(monkey
     assert loaded.ai_provider == "deploy"
     assert loaded.chat_fallback == "ollama"
     assert loaded.deploy_chat_model == DEEPSEEK_FLASH
+    assert loaded.deploy_chat_model == "deepseek-ai/deepseek-v4.1-flash-1214"
+    assert loaded.deploy_reasoning_effort == "medium"
     assert loaded.embedding_profile == "ollama:bge-m3"
     assert loaded.collection == "study_bge_m3_v1"
     assert loaded.question_vision_ocr_available is True

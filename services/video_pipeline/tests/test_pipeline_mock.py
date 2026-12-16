@@ -186,3 +186,30 @@ def test_run_pipeline_skips_review_when_disabled(tmp_path: Path, monkeypatch) ->
     assert fake_llm.generate_calls == 1
     assert fake_llm.review_calls == 0
     assert not (run_dir / "attempts" / "draft_script.json").exists()
+
+
+def test_openai_compat_client_sends_reasoning_effort_and_falls_back_to_low() -> None:
+    import httpx
+    from video_pipeline.llm import OpenAICompatClient
+
+    seen_efforts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_efforts.append(body.get("reasoning_effort"))
+        if body.get("reasoning_effort") == "medium":
+            return httpx.Response(422, json={"error": "unsupported medium"})
+        payload = json.dumps({
+            "title": "Demo",
+            "segments": [{"id": "seg_1", "narration": "Xin chào", "code": "self.play(Create(Circle()))"}],
+        })
+        return httpx.Response(200, json={"choices": [{"message": {"content": payload}}]})
+
+    transport = httpx.MockTransport(handler)
+    cfg = PipelineConfig(llm_api_key="test-key", llm_model="deepseek-ai/deepseek-v4.1-flash-1214")
+    with httpx.Client(base_url="https://example.test/v1", transport=transport) as http_client:
+        client = OpenAICompatClient(cfg, http_client=http_client)
+        result = client.generate_script("Giải thích hình tròn")
+
+    assert result.title == "Demo"
+    assert seen_efforts == ["medium", "low"]

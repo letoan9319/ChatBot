@@ -129,8 +129,16 @@ class OpenAICompatClient:
             ],
             "temperature": self.config.llm_temperature,
         }
+        effort = (self.config.llm_reasoning_effort or "").strip().lower()
+        if effort:
+            payload["reasoning_effort"] = effort
         try:
             response = self._client.post("/chat/completions", json=payload)
+            if effort == "medium" and response.status_code in (400, 422):
+                response = self._client.post(
+                    "/chat/completions",
+                    json={**payload, "reasoning_effort": "low"},
+                )
         except httpx.HTTPError as exc:
             raise LLMError(f"LLM HTTP request failed: {exc}") from exc
 

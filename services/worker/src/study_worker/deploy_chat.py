@@ -1,26 +1,61 @@
 """DeepSeek chat on Deploy.com, with credentials separate from embeddings."""
 
+import logging
+
 import httpx
 
-from .config import DEEPSEEK_FLASH, RESEARCH_OUTPUT_TOKENS
+from .config import (
+    DEEPSEEK_FLASH,
+    DEPLOY_CHAT_OUTPUT_TOKENS,
+    DEPLOY_RESEARCH_OUTPUT_TOKENS,
+    RESEARCH_OUTPUT_TOKENS,
+)
 from .openrouter import OutputLimit, ProviderError
 
+LOG = logging.getLogger("study_worker")
 CHAT_URL = "https://api-cdn.deploy.com/api/v1/chat/completions"
 
 
-def generate(api_key, messages, *, research=False, model=DEEPSEEK_FLASH, chat_url=None):
+def generate(
+    api_key,
+    messages,
+    *,
+    research=False,
+    model=DEEPSEEK_FLASH,
+    chat_url=None,
+    reasoning_effort="medium",
+):
     if not api_key:
         raise ProviderError("Worker chưa được cấu hình DEPLOY_API_KEY.", permanent=True)
-    response = httpx.post(
-        chat_url or CHAT_URL,
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "model": model or DEEPSEEK_FLASH, "messages": messages, "stream": False,
-            "max_completion_tokens": RESEARCH_OUTPUT_TOKENS if research else 2048,
-            "reasoning_effort": "none", "temperature": 0.2,
-        },
-        timeout=httpx.Timeout(150, connect=15),
-    )
+
+    effort = (reasoning_effort or "medium").strip().lower()
+    if effort == "none":
+        max_tokens = RESEARCH_OUTPUT_TOKENS if research else 2048
+    else:
+        max_tokens = DEPLOY_RESEARCH_OUTPUT_TOKENS if research else DEPLOY_CHAT_OUTPUT_TOKENS
+
+    target_url = chat_url or CHAT_URL
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    def _post(selected_effort: str):
+        return httpx.post(
+            target_url,
+            headers=headers,
+            json={
+                "model": model or DEEPSEEK_FLASH,
+                "messages": messages,
+                "stream": False,
+                "max_completion_tokens": max_tokens,
+                "reasoning_effort": selected_effort,
+                "temperature": 0.2,
+            },
+            timeout=httpx.Timeout(150, connect=15),
+        )
+
+    response = _post(effort)
+    if effort == "medium" and response.status_code in (400, 422):
+        LOG.warning("deploy_reasoning_effort_fallback from=medium to=low status=%d", response.status_code)
+        response = _post("low")
     if not response.is_success:
         status = response.status_code
         if status == 429:

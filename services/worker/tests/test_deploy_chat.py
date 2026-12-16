@@ -14,7 +14,7 @@ def test_deepseek_uses_deploy_credentials_and_retains_truncated_content(monkeypa
         assert headers == {"Authorization": "Bearer deploy-test-key"}
         assert json == {
             "model": DEEPSEEK_FLASH, "messages": prompt, "stream": False,
-            "max_completion_tokens": 2048, "reasoning_effort": "none", "temperature": 0.2,
+            "max_completion_tokens": 4096, "reasoning_effort": "medium", "temperature": 0.2,
         }
         return httpx.Response(200, json={"choices": [{
             "message": {"content": "Phần trả lời [S1]", "reasoning_content": "hidden"},
@@ -32,6 +32,31 @@ def test_deepseek_uses_deploy_credentials_and_retains_truncated_content(monkeypa
     with pytest.raises(OutputLimit):
         next(stream)
     assert model.last_generation_provider == "deploy"
+
+
+def test_deploy_reasoning_effort_research_none_and_medium_to_low_fallback(monkeypatch):
+    calls = []
+
+    def post(url, *, headers, json, timeout):
+        calls.append(json)
+        if json["reasoning_effort"] == "medium":
+            return httpx.Response(422, json={"error": "unsupported reasoning_effort"})
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": "Ok"},
+            "finish_reason": "stop",
+        }]})
+
+    monkeypatch.setattr("study_worker.deploy_chat.httpx.post", post)
+    out = list(generate("deploy-test-key", [{"role": "user", "content": "hi"}], research=True))
+    assert out == ["Ok"]
+    assert [c["reasoning_effort"] for c in calls] == ["medium", "low"]
+    assert calls[0]["max_completion_tokens"] == 8192
+
+    calls.clear()
+    out_none = list(generate("deploy-test-key", [{"role": "user", "content": "hi"}], reasoning_effort="none"))
+    assert out_none == ["Ok"]
+    assert calls[0]["reasoning_effort"] == "none"
+    assert calls[0]["max_completion_tokens"] == 2048
 
 
 def test_deploy_429_respects_clamped_retry_after_and_is_retryable(monkeypatch):

@@ -903,4 +903,136 @@ describe("API authorization and asynchronous boundaries", () => {
     expect(await res.json()).toEqual({ added: cards.length });
     expect(mocks.rpc).toHaveBeenCalledWith("app_add_cards", { p_plan: id, p_cards: cards });
   });
+
+  it("supports studio listing, flashcard/quiz creation above 16 KB, video enqueue/stop, R2 redirect, and delete", async () => {
+    const item = { id, kind: "video", status: "queued", title: "Đạo hàm" };
+    mocks.from.mockImplementation((table: string) => {
+      expect(table).toBe("studio_items");
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        limit: async () => ({ data: [item], error: null }),
+        maybeSingle: async () => ({
+          data: {
+            id,
+            kind: "video",
+            title: "Video Đạo hàm",
+            status: "ready",
+            storage_provider: "r2",
+            storage_path: "studio-videos/u/v.mp4",
+          },
+          error: null,
+        }),
+      };
+      return chain;
+    });
+
+    const listRes = await GET(request(`studio?conversation=${id}`));
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toEqual([item]);
+
+    // Video enqueue (202) and burst rate-limit handling (429).
+    mocks.rpc.mockResolvedValueOnce({ data: item, error: null });
+    const enqueueRes = await POST(
+      request("studio/video", {
+        conversationId: id,
+        topic: "Giải thích ý nghĩa hình học của đạo hàm",
+        subject: "calculus",
+        quality: "m",
+        key: id,
+      }),
+    );
+    expect(enqueueRes.status).toBe(202);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_enqueue_studio_video", {
+      p_conversation: id,
+      p_title: "Giải thích ý nghĩa hình học của đạo hàm",
+      p_topic: "Giải thích ý nghĩa hình học của đạo hàm",
+      p_subject: "calculus",
+      p_document_ids: [],
+      p_quality: "m",
+      p_voice: null,
+      p_key: id,
+    });
+
+    mocks.rpc
+      .mockResolvedValueOnce({ data: null, error: { message: "RATE_LIMIT_BURST" } })
+      .mockResolvedValueOnce({
+        data: {
+          exempt: false,
+          limited: true,
+          blocked_by: "burst",
+          retry_after_seconds: 4,
+          timezone: "Asia/Ho_Chi_Minh",
+          burst: { used: 1, limit: 1, remaining: 0, window_seconds: 5, reset_at: null },
+          window_5h: { used: 1, limit: 50, remaining: 49, window_seconds: 18000, reset_at: null },
+          daily: { used: 1, limit: 100, remaining: 99, reset_at: null },
+        },
+        error: null,
+      });
+    const burstRes = await POST(
+      request("studio/video", { topic: "Tích phân", key: id }),
+    );
+    expect(burstRes.status).toBe(429);
+    expect((await burstRes.json()).code).toBe("RATE_LIMIT_BURST");
+
+    // Large flashcard batch > 16 KB passes body limit cleanly.
+    const cards = Array.from({ length: 30 }, (_, idx) => ({
+      id: `card-${idx}`,
+      front: `Câu hỏi ${idx}`,
+      back: "Giải thích ".repeat(40).trim(),
+    }));
+    expect(Buffer.byteLength(JSON.stringify({ kind: "flashcards", title: "Bộ thẻ", topic: "Toán", payload: { cards }, key: id }))).toBeGreaterThan(16_000);
+    mocks.rpc.mockResolvedValueOnce({ data: { id, kind: "flashcards" }, error: null });
+    const cardsRes = await POST(
+      request("studio/items", {
+        kind: "flashcards",
+        title: "Bộ thẻ",
+        topic: "Toán",
+        payload: { cards },
+        sourceCount: 2,
+        key: id,
+      }),
+    );
+    expect(cardsRes.status).toBe(201);
+
+    // Stop video job.
+    mocks.rpc.mockResolvedValueOnce({ data: { id, status: "failed" }, error: null });
+    const stopRes = await POST(request(`studio/${id}/stop`, {}));
+    expect(stopRes.status).toBe(200);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_stop_studio_video", { p_item: id });
+
+    // R2 playback redirects 307 without streaming MP4 through Next.js.
+    process.env.R2_ACCOUNT_ID = "acct";
+    process.env.R2_BUCKET = "learnstep-documents";
+    process.env.R2_ACCESS_KEY_ID = "r2-key";
+    process.env.R2_SECRET_ACCESS_KEY = "r2-secret";
+    try {
+      mocks.serviceRpc.mockResolvedValueOnce({ data: { class_b_ops: 1 }, error: null });
+      const playRes = await GET(request(`studio/${id}/video`));
+      expect(playRes.status).toBe(307);
+      expect(playRes.headers.get("location")).toContain("https://acct.r2.cloudflarestorage.com/learnstep-documents/studio-videos/u/v.mp4");
+      expect(playRes.headers.get("cache-control")).toBe("private, no-store");
+    } finally {
+      delete process.env.R2_ACCOUNT_ID;
+      delete process.env.R2_BUCKET;
+      delete process.env.R2_ACCESS_KEY_ID;
+      delete process.env.R2_SECRET_ACCESS_KEY;
+    }
+
+    // Delete item invokes app_delete_studio_item.
+    mocks.rpc.mockResolvedValueOnce({
+      data: { id, storage_provider: "r2", storage_path: "studio-videos/u/v.mp4", subtitle_path: null },
+      error: null,
+    });
+    const delRes = await DELETE(
+      new NextRequest(`http://localhost:3000/api/studio/${id}`, {
+        method: "DELETE",
+        headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ deleted: true });
+  });
 });

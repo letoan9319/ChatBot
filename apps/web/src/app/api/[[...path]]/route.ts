@@ -9,6 +9,7 @@ import { serviceClient, sessionClient, storageAdmin } from "@/core/supabase-serv
 import {
   createR2SignedDownloadUrl,
   createR2SignedUploadUrl,
+  deleteR2Object,
   headR2Object,
   isR2Configured,
 } from "@/core/r2-storage";
@@ -50,6 +51,8 @@ const failures: Record<string, [number, string]> = {
   INVALID_DOCUMENTS: [400, "Hãy chọn 1–5 tài liệu của bạn đã sẵn sàng."],
   INVALID_QUESTION: [400, "Câu hỏi phải có từ 1 đến 2.000 ký tự."],
   CHAT_BUSY: [409, "Bạn đang có một câu hỏi chờ xử lý."],
+  VIDEO_BUSY: [409, "Bạn đang có một video đang được tạo. Vui lòng đợi hoàn tất."],
+  STUDIO_LIMIT: [409, "Bạn đã đạt giới hạn 200 sản phẩm trong Studio. Hãy xóa bớt mục cũ."],
   RATE_LIMIT_BURST: [
     429,
     "Bạn đang gửi quá nhanh (tối đa 1 yêu cầu mỗi 5 giây). Vui lòng đợi vài giây rồi thử lại.",
@@ -113,6 +116,36 @@ const groupMessageSchema = z.object({
 const readNotificationsSchema = z.object({ id: uuid.optional() }).strict();
 const emptyBodySchema = z.object({}).strict();
 
+const STUDIO_PAYLOAD_MAX_BYTES = 150_000;
+const studioPayloadSchema = z.record(z.string(), z.unknown()).refine(
+  (value) => Buffer.byteLength(JSON.stringify(value), "utf8") <= STUDIO_PAYLOAD_MAX_BYTES,
+  "Nội dung quá lớn.",
+);
+const studioVideoSchema = z.object({
+  conversationId: uuid.nullable().optional(),
+  topic: z.string().trim().min(1).max(500),
+  title: z.string().trim().min(1).max(180).optional(),
+  subject: subjectSchema.nullable().optional(),
+  documentIds: z.array(uuid).max(5).refine((ids) => new Set(ids).size === ids.length).optional(),
+  quality: z.enum(["l", "m", "h"]).optional(),
+  voice: z.string().trim().max(64).nullable().optional(),
+  key: uuid,
+}).strict();
+const studioCreateItemSchema = z.object({
+  conversationId: uuid.nullable().optional(),
+  kind: z.enum(["flashcards", "quiz"]),
+  title: z.string().trim().min(1).max(180),
+  topic: z.string().trim().min(1).max(500),
+  subject: subjectSchema.nullable().optional(),
+  payload: studioPayloadSchema,
+  sourceCount: z.number().int().min(0).max(50).optional(),
+  key: uuid,
+}).strict();
+const studioUpdateItemSchema = z.object({
+  payload: studioPayloadSchema,
+  title: z.string().trim().min(1).max(180).optional(),
+}).strict();
+
 // A reviewed lecture (up to 40,000 characters of Vietnamese Markdown) plus quiz and sources.
 const LESSON_JSON_BYTES = 200_000;
 
@@ -123,6 +156,7 @@ function checkCourse(error: { code?: string; message: string } | null, feature =
   check(error);
 }
 const checkCards = (error: { code?: string; message: string } | null) => checkCourse(error, "Thẻ ghi nhớ");
+const checkStudio = (error: { code?: string; message: string } | null) => checkCourse(error, "Studio");
 
 function checkCommunity(error: { code?: string; message: string } | null) {
   if (error && ["PGRST202", "PGRST205", "42P01", "42883", "42703"].includes(error.code || "")) {
@@ -198,8 +232,9 @@ async function handle(request: NextRequest) {
       );
     }
     const imagePost = request.method === "POST" && /^\/api\/groups\/[^/]+\/images\/?$/.test(request.nextUrl.pathname);
-    // Reviewed lectures, answered practice tests, and card batches can exceed 16 KB JSON.
-    const lessonPost = request.method === "POST" && /^\/api\/(?:course\/manage|practice|cards)\/?$/.test(request.nextUrl.pathname);
+    // Reviewed lectures, answered practice tests, card batches, and Studio items can exceed 16 KB JSON.
+    const lessonPost = request.method === "POST"
+      && /^\/api\/(?:course\/manage|practice|cards|studio\/items|studio\/[^/]+\/update)\/?$/.test(request.nextUrl.pathname);
     const bodyLimit = imagePost ? 710_000 : lessonPost ? LESSON_JSON_BYTES : undefined;
     if (request.method !== "GET") checkMutationRequest(request, bodyLimit);
     const db = await sessionClient();
@@ -871,43 +906,120 @@ async function handle(request: NextRequest) {
             ...(value.subject || retrievalMode !== "documents" ? { p_mode: retrievalMode } : {}),
           });
           if (error) {
-            const rateCode = (["RATE_LIMIT_BURST", "RATE_LIMIT_5H", "RATE_LIMIT_DAILY"] as const).find(
-              (code) => error.message.includes(code),
-            );
-            if (rateCode) {
-              let quota: AiQuota | null = null;
-              try {
-                const { data: quotaData, error: quotaError } = await db.rpc("app_get_ai_quota");
-                if (!quotaError && isAiQuota(quotaData)) quota = quotaData;
-              } catch {
-                quota = null;
-              }
-              const retryAfter = quota && quota.retry_after_seconds > 0
-                ? quota.retry_after_seconds
-                : rateCode === "RATE_LIMIT_BURST"
-                  ? 5
-                  : undefined;
-              const headers: Record<string, string> = quota
-                ? rateLimitHeaders(quota)
-                : { "RateLimit-Policy": RATE_LIMIT_POLICY_HEADER };
-              if (retryAfter !== undefined && !headers["Retry-After"]) {
-                headers["Retry-After"] = String(retryAfter);
-              }
-              return json(
-                {
-                  error: failures[rateCode][1],
-                  code: rateCode,
-                  ...(retryAfter !== undefined ? { retryAfter } : {}),
-                  ...(quota ? { quota } : {}),
-                },
-                429,
-                headers,
-              );
-            }
+            const limited = await rateLimitResponse(db, error);
+            if (limited) return limited;
           }
           check(error);
           return json(data, 202);
         }
+      }
+    }
+    if (resource === "studio") {
+      if (method === "GET" && parts.length === 1) {
+        const convParam = request.nextUrl.searchParams.get("conversation");
+        let query = db
+          .from("studio_items")
+          .select("id,user_id,conversation_id,kind,title,topic,subject,status,progress_message,error,payload,source_count,storage_provider,storage_path,subtitle_path,duration_seconds,size_bytes,job_id,created_at,updated_at")
+          .eq("user_id", user.id);
+        if (convParam !== null) {
+          query = query.eq("conversation_id", uuid.parse(convParam));
+        }
+        const { data, error } = await query.order("created_at", { ascending: false }).limit(50);
+        checkStudio(error);
+        return json(data ?? []);
+      }
+      if (method === "POST" && rawId === "video" && parts.length === 2) {
+        const value = studioVideoSchema.parse(await body());
+        const resolvedTitle = (value.title || value.topic).slice(0, 180).trim();
+        const { data, error } = await db.rpc("app_enqueue_studio_video", {
+          p_conversation: value.conversationId ?? null,
+          p_title: resolvedTitle,
+          p_topic: value.topic,
+          p_subject: value.subject ?? null,
+          p_document_ids: value.documentIds ?? [],
+          p_quality: value.quality ?? "m",
+          p_voice: value.voice ?? null,
+          p_key: value.key,
+        });
+        if (error) {
+          const limited = await rateLimitResponse(db, error);
+          if (limited) return limited;
+        }
+        checkStudio(error);
+        return json(data, 202);
+      }
+      if (method === "POST" && rawId === "items" && parts.length === 2) {
+        const value = studioCreateItemSchema.parse(await body());
+        const { data, error } = await db.rpc("app_create_studio_item", {
+          p_conversation: value.conversationId ?? null,
+          p_kind: value.kind,
+          p_title: value.title,
+          p_topic: value.topic,
+          p_subject: value.subject ?? null,
+          p_payload: value.payload,
+          p_source_count: value.sourceCount ?? 0,
+          p_key: value.key,
+        });
+        checkStudio(error);
+        return json(data, 201);
+      }
+      if (method === "POST" && rawId && action === "update" && parts.length === 3) {
+        const value = studioUpdateItemSchema.parse(await body());
+        const { data, error } = await db.rpc("app_update_studio_item", {
+          p_id: uuid.parse(rawId),
+          p_payload: value.payload,
+          p_title: value.title ?? null,
+        });
+        checkStudio(error);
+        return json(data);
+      }
+      if (method === "POST" && rawId && action === "stop" && parts.length === 3) {
+        emptyBodySchema.parse(await body());
+        const { data, error } = await db.rpc("app_stop_studio_video", { p_item: uuid.parse(rawId) });
+        checkStudio(error);
+        return json(data);
+      }
+      if (method === "GET" && rawId && action === "video" && parts.length === 3) {
+        const itemId = uuid.parse(rawId);
+        const { data: item, error } = await db
+          .from("studio_items")
+          .select("id,kind,title,status,storage_provider,storage_path")
+          .eq("id", itemId)
+          .eq("user_id", user.id)
+          .maybeSingle();
+        checkStudio(error);
+        if (!item) throw new ApiError(404, "Không tìm thấy video.");
+        if (item.kind !== "video" || item.status !== "ready" || item.storage_provider !== "r2" || !item.storage_path) {
+          throw new ApiError(409, "Video chưa sẵn sàng để phát.");
+        }
+        if (!isR2Configured()) {
+          throw new ApiError(503, "Dịch vụ lưu trữ video R2 chưa được cấu hình.");
+        }
+        await consumeR2Op("class_b", 1);
+        const download = request.nextUrl.searchParams.get("download") === "1";
+        const safeBase = (item.title || "learnstep-video")
+          .replace(/[^\p{L}\p{N}._-]+/gu, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 80) || "learnstep-video";
+        const signedUrl = createR2SignedDownloadUrl(item.storage_path, {
+          expiresSeconds: 3600,
+          ...(download ? { downloadName: `${safeBase}.mp4` } : {}),
+        });
+        return NextResponse.redirect(signedUrl, {
+          status: 307,
+          headers: { "Cache-Control": "private, no-store" },
+        });
+      }
+      if (method === "DELETE" && rawId && parts.length === 2) {
+        const { data, error } = await db.rpc("app_delete_studio_item", { p_id: uuid.parse(rawId) });
+        checkStudio(error);
+        if (data?.storage_provider === "r2" && isR2Configured()) {
+          const keys = [data.storage_path, data.subtitle_path].filter(
+            (key): key is string => typeof key === "string" && key.length > 0,
+          );
+          await Promise.all(keys.map((key) => deleteR2Object(key).catch(() => undefined)));
+        }
+        return json({ deleted: true });
       }
     }
     if (resource === "jobs" && action === "stop" && method === "POST" && parts.length === 3) {
@@ -985,6 +1097,44 @@ function requireStorageConfiguration() {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
     throw new ApiError(503, "Dịch vụ tải tài liệu chưa được cấu hình. Vui lòng liên hệ quản trị viên.");
   }
+}
+
+async function rateLimitResponse(
+  db: Awaited<ReturnType<typeof sessionClient>>,
+  error: { message: string },
+) {
+  const rateCode = (["RATE_LIMIT_BURST", "RATE_LIMIT_5H", "RATE_LIMIT_DAILY"] as const).find(
+    (code) => error.message.includes(code),
+  );
+  if (!rateCode) return null;
+  let quota: AiQuota | null = null;
+  try {
+    const { data: quotaData, error: quotaError } = await db.rpc("app_get_ai_quota");
+    if (!quotaError && isAiQuota(quotaData)) quota = quotaData;
+  } catch {
+    quota = null;
+  }
+  const retryAfter = quota && quota.retry_after_seconds > 0
+    ? quota.retry_after_seconds
+    : rateCode === "RATE_LIMIT_BURST"
+      ? 5
+      : undefined;
+  const headers: Record<string, string> = quota
+    ? rateLimitHeaders(quota)
+    : { "RateLimit-Policy": RATE_LIMIT_POLICY_HEADER };
+  if (retryAfter !== undefined && !headers["Retry-After"]) {
+    headers["Retry-After"] = String(retryAfter);
+  }
+  return json(
+    {
+      error: failures[rateCode][1],
+      code: rateCode,
+      ...(retryAfter !== undefined ? { retryAfter } : {}),
+      ...(quota ? { quota } : {}),
+    },
+    429,
+    headers,
+  );
 }
 
 async function consumeR2Op(kind: "class_a" | "class_b", count = 1) {

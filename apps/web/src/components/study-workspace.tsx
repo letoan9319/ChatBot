@@ -45,6 +45,7 @@ import type { CardSummary } from "@/core/study-cards";
 import { StudyGroups } from "./study-groups";
 import { useStudyPreferences } from "./use-study-preferences";
 import { shouldSendQuestion } from "@/core/study-preferences";
+import { StudyStudio } from "./study-studio";
 import styles from "./study-workspace.module.css";
 import "@fontsource-variable/google-sans-flex";
 
@@ -171,9 +172,14 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   const [uploading, setUploading] = useState(false);
   const [source, setSource] = useState<SourceDetail | null>(null);
   const [sourceBusy, setSourceBusy] = useState(false);
-  const [tab, setTab] = useState(initialLibrary && !initialConversationId ? "documents" : "chat");
+  const [tab, setTab] = useState<"chat" | "documents" | "sources" | "studio">(
+    initialLibrary && !initialConversationId ? "documents" : "chat",
+  );
   const [libraryView, setLibraryView] = useState<"knowledge" | "documents" | "history">(initialLibrary ?? "knowledge");
-  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [rightPanel, setRightPanel] = useState<"studio" | "sources" | null>("studio");
+  const sourcesOpen = rightPanel === "sources";
+  const studioOpen = rightPanel === "studio";
+  const rightPanelOpen = rightPanel !== null;
   const questionInput = useRef<HTMLTextAreaElement>(null);
   const chatScroll = useRef<HTMLDivElement>(null);
   const followConversation = useRef(true);
@@ -651,7 +657,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     const requestId = ++sourceRequest.current;
     setSourceBusy(true);
     setSource(null);
-    setSourcesOpen(true);
+    setRightPanel("sources");
     setTab("sources");
     try {
       const result = await api<SourceDetail>(`sources/${item.id}`);
@@ -680,7 +686,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     setMessages([]);
     setSource(null);
     setSourceBusy(false);
-    setSourcesOpen(false);
+    setRightPanel((current) => (current === "sources" ? "studio" : current));
     setTab("chat");
     setQuestion("");
     setQuestionImage(null);
@@ -692,12 +698,19 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
     .flatMap((message) => message.message_sources);
   const allWebSources = messages.filter(message => message.status === "completed")
     .flatMap(message => (message.web_sources ?? []).map(source => ({ ...source, id: `${message.id}-${source.label}` })));
+  const lastUserQuestion = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
+  const activeConversationTitle = (!temporary && conversations.find((item) => item.id === conversationId)?.title) || "";
+  const studioDefaultTopic = (
+    lastUserQuestion
+    || (activeConversationTitle && activeConversationTitle !== "Phiên học mới" ? activeConversationTitle : "")
+    || question
+  ).trim().slice(0, 500);
 
   function showLibrary(section: "knowledge" | "documents" | "history") {
     setView("library");
     setLibraryView(section);
     setTab("documents");
-    setSourcesOpen(false);
+    setRightPanel((current) => (current === "sources" ? null : current));
   }
   function showPlans() {
     setPlansOpened(true);
@@ -721,7 +734,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   function goToStudy() {
     setView("study");
     setTab("chat");
-    setSourcesOpen(false);
+    setRightPanel((current) => (current === "sources" ? "studio" : current));
   }
   function openGuide(trigger: HTMLButtonElement) {
     guideReturnFocus.current = trigger;
@@ -768,7 +781,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   }
   function closeSources() {
     restoreChatFocus.current = true;
-    setSourcesOpen(false);
+    setRightPanel(null);
     setTab("chat");
   }
   async function signOut() {
@@ -868,7 +881,15 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               setQuestion(tutorPrompt(lessonId));
             }} />
         </div>}
-        <div className={styles.contentGrid} hidden={view !== "study" && view !== "library"} data-view={view} data-panel={tab} data-sources-open={sourcesOpen}>
+        <div
+          className={styles.contentGrid}
+          hidden={view !== "study" && view !== "library"}
+          data-view={view}
+          data-panel={tab}
+          data-sources-open={sourcesOpen}
+          data-studio-open={view === "study" && studioOpen}
+          data-right-open={view === "study" && rightPanelOpen}
+        >
           <aside id="panel-documents" className={styles.library} aria-label="Thư viện học tập">
             <div className={styles.libraryHeading}>
               <h2>{libraryView === "history" ? "Các phiên đã lưu" : "Tất cả tài liệu"}</h2>
@@ -927,11 +948,36 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   onClick={() => openConversation(null, !temporary)}>
                   <PixelNavigationIcon name="temporary" className={styles.chatActionIcon} /> Chat tạm thời
                 </button>}
+                <button
+                  id="toggle-studio"
+                  className={styles.quietButton}
+                  type="button"
+                  aria-controls="panel-studio"
+                  aria-expanded={studioOpen}
+                  onClick={() => {
+                    const compactViewport = typeof window !== "undefined"
+                      && typeof window.matchMedia === "function"
+                      && window.matchMedia("(max-width: 1100px)").matches;
+                    if (studioOpen && (!compactViewport || tab === "studio")) {
+                      setRightPanel(null);
+                      setTab("chat");
+                    } else {
+                      setRightPanel("studio");
+                      setTab("studio");
+                    }
+                  }}
+                >
+                  <svg className={styles.chatActionIcon} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                    <path d="M15 4v16" />
+                  </svg>
+                  Studio
+                </button>
                 <button id="show-sources" className={styles.quietButton} type="button"
                   aria-controls="panel-sources" aria-expanded={sourcesOpen}
                   onClick={() => {
                     if (sourcesOpen) closeSources();
-                    else { setSourcesOpen(true); setTab("sources"); }
+                    else { setRightPanel("sources"); setTab("sources"); }
                   }}>
                   <PixelNavigationIcon name="sources" className={styles.chatActionIcon} />
                   Nguồn <span className={styles.sourceCount}>{allSources.length + allWebSources.length}</span>
@@ -1184,6 +1230,29 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
               ))}
             </div>}
           </section>
+          <aside
+            id="panel-studio"
+            className={styles.studioPanel}
+            hidden={view !== "study" || !studioOpen}
+            aria-label="Studio học tập"
+          >
+            {view === "study" && studioOpen && (
+              <StudyStudio
+                conversationId={conversationId}
+                temporary={temporary}
+                selectedDocuments={selected}
+                chatSubject={chatSubject}
+                defaultTopic={studioDefaultTopic}
+                workerOnline={worker.online}
+                quotaBlocked={quotaBlocked}
+                onQuotaChanged={() => void refreshQuota()}
+                onCollapse={() => {
+                  setRightPanel(null);
+                  setTab("chat");
+                }}
+              />
+            )}
+          </aside>
           <aside id="panel-sources" className={styles.sourcePanel} aria-label="Nguồn tham khảo"
             onKeyDown={(event) => { if (event.key === "Escape") closeSources(); }}>
             <div className={styles.sourceHeading}>

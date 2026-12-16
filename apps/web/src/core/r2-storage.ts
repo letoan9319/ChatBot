@@ -281,3 +281,20 @@ export function createR2SignedDownloadUrl(
     downloadName: options?.downloadName,
   });
 }
+
+export async function deleteR2Object(
+  key: string,
+  config = readR2Config(),
+): Promise<void> {
+  const { url, headers } = createR2SignedHeaders({ method: "DELETE", key, config });
+  const response = await fetch(url, {
+    method: "DELETE",
+    headers,
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) return;
+  if (!response.ok) {
+    throw new Error(`R2 DELETE failed with HTTP ${response.status}`);
+  }
+}

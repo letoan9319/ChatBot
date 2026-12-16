@@ -184,7 +184,12 @@ class OpenRouterModels:
         if self.settings.chat_model == DEEPSEEK_FLASH:
             from .deploy_chat import generate
 
-            yield from generate(self.settings.deploy_api_key, messages, research=research)
+            yield from generate(
+                self.settings.deploy_api_key,
+                messages,
+                research=research,
+                reasoning_effort=self.settings.deploy_reasoning_effort,
+            )
             return
         self.pace()
         with self.http.stream("POST", "chat/completions", json={

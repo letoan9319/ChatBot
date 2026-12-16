@@ -91,3 +91,27 @@ export type AiQuota = {
   window_5h: AiQuotaWindow;
   daily: AiQuotaWindow;
 };
+export type StudioItemKind = "video" | "flashcards" | "quiz";
+export type StudioItemStatus = "queued" | "running" | "ready" | "failed";
+export type StudioItem = {
+  id: string;
+  user_id: string;
+  conversation_id: string | null;
+  kind: StudioItemKind;
+  title: string;
+  topic: string;
+  subject: string | null;
+  status: StudioItemStatus;
+  progress_message: string | null;
+  error: string | null;
+  payload: Record<string, unknown>;
+  source_count: number;
+  storage_provider: "r2" | "supabase" | null;
+  storage_path: string | null;
+  subtitle_path: string | null;
+  duration_seconds: number | null;
+  size_bytes: number;
+  job_id: string | null;
+  created_at: string;
+  updated_at: string;
+};

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import hashlib
 import hmac
+from pathlib import Path
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -124,6 +125,15 @@ class R2Client:
         url, headers = self.sign("PUT", key, payload_hash=payload_hash, content_type=content_type)
         response = self.http.put(url, headers=headers, content=data)
         response.raise_for_status()
+
+    def put_file(self, key: str, path: Path, content_type: str, *, timeout: float = 180.0) -> int:
+        """Upload a local file to Cloudflare R2 with SHA-256 verification and extended timeout."""
+        data = path.read_bytes()
+        payload_hash = hashlib.sha256(data).hexdigest()
+        url, headers = self.sign("PUT", key, payload_hash=payload_hash, content_type=content_type)
+        response = self.http.put(url, headers=headers, content=data, timeout=timeout)
+        response.raise_for_status()
+        return len(data)
 
     def delete(self, key: str) -> httpx.Response:
         url, headers = self.sign("DELETE", key)

@@ -58,6 +58,7 @@ before(async () => {
     "202612150001_security_and_figure_fixes.sql",
     "202612150002_original_documents.sql",
     "202612160001_deploy_fallback_and_ai_quota.sql",
+    "202612160002_studio_items_and_video.sql",
   ]) {
     const sql = await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8");
     await db.exec(sql.replace("create extension if not exists pgmq;", "")
@@ -1405,5 +1406,144 @@ test("deploy worker heartbeat and multi-window AI rate limits + quota RPC enforc
     await db.query("select job_id from app_private.chat_request_log where job_id = any($1::uuid[])", [[keepId, oldId]])
   ).rows.map((r) => r.job_id);
   assert.deepEqual(retained, [keepId]);
+  await db.query("delete from worker_heartbeats where id=$1", [hbId]);
+});
+
+test("studio items enforce RLS, idempotency, rate limits, video stop, delete, and R2 quota", async () => {
+  const alice = await learner();
+  const bob = await learner();
+  const hbId = randomUUID();
+  await db.query("insert into worker_heartbeats(id) values($1)", [hbId]);
+  const conv = await rpc(alice, "app_create_conversation", [randomUUID()]);
+
+  // Direct client writes to studio_items are denied; only owner can select.
+  await asUser(alice, async () => {
+    await assert.rejects(
+      db.query(
+        "insert into studio_items(user_id,kind,title,topic) values($1,'quiz','Forb','Topic')",
+        [alice],
+      ),
+      /permission denied/,
+    );
+  });
+
+  // Create + update flashcards and verify cross-owner isolation.
+  const cardKey = randomUUID();
+  const cardsPayload = { cards: [{ id: "c1", front: "F1", back: "B1" }] };
+  const cardItem = await rpc(alice, "app_create_studio_item", [
+    conv, "flashcards", "Thẻ Đạo hàm", "Đạo hàm cơ bản", "calculus", cardsPayload, 2, cardKey,
+  ]);
+  assert.equal(cardItem.kind, "flashcards");
+  assert.equal(cardItem.status, "ready");
+  assert.equal(cardItem.source_count, 2);
+
+  // Idempotent retry returns same row; mismatched params rejected.
+  const sameCard = await rpc(alice, "app_create_studio_item", [
+    conv, "flashcards", "Thẻ Đạo hàm", "Đạo hàm cơ bản", "calculus", cardsPayload, 2, cardKey,
+  ]);
+  assert.equal(sameCard.id, cardItem.id);
+  await assert.rejects(
+    rpc(alice, "app_create_studio_item", [
+      conv, "flashcards", "Tiêu đề khác", "Đạo hàm cơ bản", "calculus", cardsPayload, 2, cardKey,
+    ]),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+
+  // Bob cannot see, update, or delete Alice's item.
+  await asUser(bob, async () => {
+    assert.equal((await db.query("select * from studio_items where id=$1", [cardItem.id])).rows.length, 0);
+  });
+  await assert.rejects(
+    rpc(bob, "app_update_studio_item", [cardItem.id, { cards: [] }]),
+    /NOT_FOUND/,
+  );
+  await assert.rejects(
+    rpc(bob, "app_delete_studio_item", [cardItem.id]),
+    /NOT_FOUND/,
+  );
+
+  const updatedCard = await rpc(alice, "app_update_studio_item", [
+    cardItem.id, { cards: [{ id: "c1", front: "F1+", back: "B1+" }] }, "Thẻ Đạo hàm (đã sửa)",
+  ]);
+  assert.equal(updatedCard.title, "Thẻ Đạo hàm (đã sửa)");
+  assert.equal(updatedCard.payload.cards[0].front, "F1+");
+
+  // Ready document ownership validation for video enqueue.
+  const bobDoc = randomUUID();
+  await db.query(
+    `insert into documents(id,user_id,name,subject,file_type,size_bytes,storage_path,status,upload_key)
+     values($1,$2,'private.pdf','calculus','pdf',100,$3,'ready',$4)`,
+    [bobDoc, bob, `${bob}/${bobDoc}.pdf`, randomUUID()],
+  );
+  await assert.rejects(
+    rpc(alice, "app_enqueue_studio_video", [
+      conv, "Video Đạo hàm", "Giải thích đạo hàm", "calculus", [bobDoc], "m", null, randomUUID(),
+    ]),
+    /INVALID_DOCUMENTS/,
+  );
+
+  // Enqueue video item (logs rate-limit request, enforces VIDEO_BUSY, stop, and delete).
+  const videoKey = randomUUID();
+  const videoItem = await rpc(alice, "app_enqueue_studio_video", [
+    conv, "Video Đạo hàm", "Giải thích đạo hàm", "calculus", [], "m", "Trúc Ly", videoKey,
+  ]);
+  assert.equal(videoItem.kind, "video");
+  assert.equal(videoItem.status, "queued");
+  assert.ok(videoItem.job_id);
+
+  // Second concurrent video is rejected with VIDEO_BUSY.
+  await db.query("update app_private.chat_request_log set created_at=now()-interval '10 seconds' where user_id=$1", [alice]);
+  await assert.rejects(
+    rpc(alice, "app_enqueue_studio_video", [
+      conv, "Video 2", "Tích phân", "calculus", [], "m", null, randomUUID(),
+    ]),
+    /VIDEO_BUSY/,
+  );
+
+  // Stop marks both studio_item and job stopped/failed.
+  const stoppedVideo = await rpc(alice, "app_stop_studio_video", [videoItem.id]);
+  assert.equal(stoppedVideo.status, "failed");
+  const stoppedJob = (await db.query("select status,error from jobs where id=$1", [videoItem.job_id])).rows[0];
+  assert.equal(stoppedJob.status, "failed");
+  assert.equal(stoppedJob.error, "USER_STOPPED");
+
+  // Burst rate limit applies across chat + video (wait 5s log just inserted previously was aged, so enqueue fresh then burst-check).
+  const video2 = await rpc(alice, "app_enqueue_studio_video", [
+    conv, "Video 2", "Tích phân", "calculus", [], "l", null, randomUUID(),
+  ]);
+  await rpc(alice, "app_stop_studio_video", [video2.id]);
+  await assert.rejects(
+    rpc(alice, "app_enqueue_studio_video", [
+      conv, "Video 3", "Giới hạn", "calculus", [], "l", null, randomUUID(),
+    ]),
+    /RATE_LIMIT_BURST/,
+  );
+
+  // Worker offline rejects video enqueue, while delete remains allowed.
+  await db.query("update worker_heartbeats set last_seen=now()-interval '2 minutes'");
+  await db.query("update app_private.chat_request_log set created_at=now()-interval '10 seconds' where user_id=$1", [alice]);
+  await assert.rejects(
+    rpc(alice, "app_enqueue_studio_video", [
+      conv, "Video 4", "Ma trận", "linear-algebra", [], "m", null, randomUUID(),
+    ]),
+    /WORKER_OFFLINE/,
+  );
+  await db.query("update worker_heartbeats set last_seen=now() where id=$1", [hbId]);
+
+  // R2 quota capacity counts ready studio video sizes.
+  await db.query(
+    `update studio_items set status='ready',storage_provider='r2',storage_path='studio-videos/a/v.mp4',
+     subtitle_path='studio-videos/a/v.srt',size_bytes=8990000000 where id=$1`,
+    [video2.id],
+  );
+  await assert.rejects(
+    db.query("select app_private.check_r2_storage_capacity(20000000)"),
+    /STORAGE_QUOTA_REACHED/,
+  );
+
+  const deletedVideo = await rpc(alice, "app_delete_studio_item", [video2.id]);
+  assert.equal(deletedVideo.storage_provider, "r2");
+  assert.equal(deletedVideo.storage_path, "studio-videos/a/v.mp4");
+  assert.equal(deletedVideo.subtitle_path, "studio-videos/a/v.srt");
   await db.query("delete from worker_heartbeats where id=$1", [hbId]);
 });

@@ -1,7 +1,12 @@
 import json
 import logging
+import os
+from pathlib import Path
+import queue
 import re
+import shutil
 import signal
+import subprocess
 import threading
 import time
 from contextlib import closing, suppress
@@ -13,7 +18,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .config import Settings
+from .config import DEEPSEEK_FLASH, REPO_ROOT, Settings
 from .documents import InvalidDocument, chunk_sections, extract
 from .figures import FIGURE_REF_RE, extract_pdf_figures, pages_with_figure_refs, select_document_figures
 from .question_image import extract_question_image, is_question_image, ollama_question_image
@@ -105,7 +110,7 @@ class ChatStopped(Exception):
 
 def guard(conn, job):
     row = conn.execute("select lease_token,status,error from public.jobs where id=%s for update", (job["id"],)).fetchone()
-    if job.get("kind") == "chat" and (not row or row.get("error") == "USER_STOPPED"):
+    if job.get("kind") in ("chat", "video") and (not row or row.get("error") == "USER_STOPPED"):
         raise ChatStopped()
     if not row or row["lease_token"] != job["lease_token"] or row["status"] != "running":
         raise LostLease()
@@ -245,6 +250,20 @@ def fail(conn, job, message, permanent=False, retry_seconds=10):
             conn.execute(
                 "update public.documents set error=%s where id=%s and status='deleting'", (message, job["document_id"])
             )
+        if job["kind"] == "video":
+            item_id = (job.get("payload") or {}).get("studio_item_id")
+            if item_id:
+                conn.execute(
+                    """update public.studio_items set status=%s,progress_message=%s,error=%s,updated_at=now()
+                    where id=%s and user_id=%s and status in ('queued','running')""",
+                    (
+                        "failed" if terminal else "queued",
+                        None if terminal else "Kết nối gián đoạn, đang thử lại...",
+                        message if terminal else None,
+                        item_id,
+                        job["user_id"],
+                    ),
+                )
         if terminal:
             conn.execute("select pgmq.archive('study_jobs',%s)", (job["queue_id"],))
         else:
@@ -1573,6 +1592,284 @@ class Pipeline:
                     ),
                 )
             finish(self.conn, job)
+
+    def _update_video_progress(self, item_id: str, user_id: str, *, status: str | None = None, progress_message: str | None = None):
+        if status is not None:
+            self.conn.execute(
+                """update public.studio_items set status=%s,progress_message=%s,error=null,updated_at=now()
+                where id=%s and user_id=%s and status in ('queued','running')""",
+                (status, progress_message, item_id, user_id),
+            )
+            return
+        self.conn.execute(
+            """update public.studio_items set progress_message=%s,updated_at=now()
+            where id=%s and user_id=%s and status in ('queued','running')""",
+            (progress_message, item_id, user_id),
+        )
+
+    def video(self, job):
+        payload = job.get("payload") or {}
+        item_id = payload.get("studio_item_id")
+        topic = str(payload.get("topic") or "").strip()
+        subject = payload.get("subject")
+        quality = str(payload.get("quality") or getattr(self.settings, "video_pipeline_quality", "") or "m").strip().lower()
+        voice = str(payload.get("voice") or "").strip()
+
+        if not item_id or not topic:
+            finish(self.conn, job)
+            return
+
+        row = self.conn.execute(
+            "select id, status from public.studio_items where id=%s and user_id=%s",
+            (item_id, job["user_id"]),
+        ).fetchone()
+        if not row:
+            finish(self.conn, job)
+            return
+
+        guard(self.conn, job)
+
+        if self.r2 is None or not getattr(self.settings, "r2_configured", False):
+            raise ProviderError("Worker chưa cấu hình Cloudflare R2 để lưu video.", permanent=True)
+
+        vp_python = _resolve_video_pipeline_python(self.settings)
+        if not vp_python:
+            raise ProviderError(
+                "Máy xử lý chưa sẵn sàng pipeline tạo video (services/video_pipeline/.venv).",
+                permanent=True,
+            )
+
+        self._update_video_progress(
+            item_id,
+            job["user_id"],
+            status="running",
+            progress_message="[1/5] Đang chuẩn bị kịch bản bài giảng...",
+        )
+
+        prompt_text = f"Môn {SUBJECTS[subject]}: {topic}" if subject in SUBJECTS else topic
+        run_dir = REPO_ROOT / "output" / "video_pipeline" / f"studio-{item_id}-{job.get('attempts', 1)}"
+        cmd = [
+            vp_python,
+            "-m",
+            "video_pipeline.cli",
+            "generate",
+            prompt_text,
+            "--output-dir",
+            str(run_dir),
+        ]
+        if quality in ("l", "m", "h"):
+            cmd.extend(["--quality", quality])
+        if voice:
+            cmd.extend(["--voice", voice])
+
+        env = os.environ.copy()
+        env["VIDEO_LLM_BASE_URL"] = _deploy_openai_base_url(getattr(self.settings, "deploy_chat_url", ""))
+        env["VIDEO_LLM_API_KEY"] = getattr(self.settings, "deploy_api_key", "") or ""
+        env["VIDEO_LLM_MODEL"] = getattr(self.settings, "deploy_chat_model", "") or DEEPSEEK_FLASH
+        env["VIDEO_LLM_REASONING_EFFORT"] = getattr(self.settings, "deploy_reasoning_effort", "medium") or "medium"
+        env["VIDEO_TTS_PROVIDER"] = "vieneu"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        line_queue: queue.Queue[str | None] = queue.Queue()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT / "services" / "video_pipeline") if (REPO_ROOT / "services" / "video_pipeline").is_dir() else None,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+
+        def _reader():
+            try:
+                if proc.stdout is not None:
+                    for raw in proc.stdout:
+                        line_queue.put(raw.rstrip())
+            finally:
+                line_queue.put(None)
+
+        reader_thread = threading.Thread(target=_reader, daemon=True)
+        reader_thread.start()
+
+        tail_lines: list[str] = []
+        last_progress: str | None = None
+        last_guard = time.monotonic()
+        deadline = time.monotonic() + 720.0
+        cleanup = False
+        eof_seen = False
+
+        try:
+            while not eof_seen or proc.poll() is None:
+                if self.heartbeat.lost.is_set():
+                    _terminate_process(proc)
+                    raise LostLease()
+                if time.monotonic() > deadline:
+                    _terminate_process(proc)
+                    raise ProviderError(
+                        "Tạo video vượt quá thời gian cho phép. Hãy thu hẹp chủ đề rồi thử lại.",
+                        permanent=True,
+                    )
+                try:
+                    line = line_queue.get(timeout=1.0)
+                except queue.Empty:
+                    line = ""
+                    if time.monotonic() - last_guard >= 3.0:
+                        try:
+                            guard(self.conn, job)
+                        except (ChatStopped, LostLease):
+                            _terminate_process(proc)
+                            raise
+                        last_guard = time.monotonic()
+                    continue
+
+                if line is None:
+                    eof_seen = True
+                    continue
+
+                if line:
+                    tail_lines.append(line)
+                    if len(tail_lines) > 25:
+                        tail_lines.pop(0)
+                    mapped = _video_progress_from_line(line)
+                    if mapped and mapped != last_progress:
+                        last_progress = mapped
+                        self._update_video_progress(item_id, job["user_id"], progress_message=mapped)
+
+                if time.monotonic() - last_guard >= 3.0:
+                    try:
+                        guard(self.conn, job)
+                    except (ChatStopped, LostLease):
+                        _terminate_process(proc)
+                        raise
+                    last_guard = time.monotonic()
+
+            reader_thread.join(timeout=5.0)
+            returncode = proc.wait()
+            if returncode != 0:
+                LOG.warning("video_pipeline_failed job_id=%s code=%s tail=%s", job["id"], returncode, " | ".join(tail_lines[-4:]))
+                raise ProviderError(
+                    "Không thể dựng video từ chủ đề này. Hãy thử diễn đạt cụ thể hơn.",
+                    permanent=True,
+                )
+
+            final_mp4 = run_dir / "final.mp4"
+            if not final_mp4.is_file():
+                raise ProviderError("Không tìm thấy tệp video sau khi dựng.", permanent=True)
+            size_bytes = final_mp4.stat().st_size
+            if size_bytes < 1 or size_bytes > 157_286_400:
+                raise ProviderError("Video tạo ra không hợp lệ hoặc vượt quá 150 MB.", permanent=True)
+
+            duration_seconds = _read_video_duration(run_dir / "actual_timeline.json")
+
+            guard(self.conn, job)
+
+            self._update_video_progress(
+                item_id,
+                job["user_id"],
+                progress_message="[5/5] Đang lưu video lên máy chủ...",
+            )
+
+            if isinstance(self.conn, psycopg.Connection):
+                with self.conn.transaction():
+                    self.conn.execute("select app_private.check_r2_storage_capacity(%s)", (size_bytes,))
+
+            video_key = f"studio-videos/{job['user_id']}/{item_id}.mp4"
+            self._consume_r2_class_a()
+            uploaded_size = self.r2.put_file(video_key, final_mp4, "video/mp4")
+
+            subtitle_key = None
+            subtitle_file = run_dir / "subtitles.srt"
+            if subtitle_file.is_file() and subtitle_file.stat().st_size > 0:
+                subtitle_key = f"studio-videos/{job['user_id']}/{item_id}.srt"
+                self._consume_r2_class_a()
+                self.r2.put_file(subtitle_key, subtitle_file, "text/plain; charset=utf-8")
+
+            guard(self.conn, job)
+            self.conn.execute(
+                """update public.studio_items set
+                   status='ready', storage_provider='r2', storage_path=%s, subtitle_path=%s,
+                   duration_seconds=%s, size_bytes=%s, progress_message=null, error=null, updated_at=now()
+                   where id=%s and user_id=%s""",
+                (video_key, subtitle_key, duration_seconds, uploaded_size, item_id, job["user_id"]),
+            )
+            finish(self.conn, job)
+            cleanup = True
+        except Exception:
+            if proc.poll() is None:
+                _terminate_process(proc)
+            raise
+        finally:
+            if cleanup:
+                shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def _resolve_video_pipeline_python(settings) -> str | None:
+    configured = getattr(settings, "video_pipeline_python", "")
+    if configured:
+        candidate = Path(configured)
+        return str(candidate) if candidate.is_file() else None
+    for candidate in (
+        REPO_ROOT / "services" / "video_pipeline" / ".venv" / "Scripts" / "python.exe",
+        REPO_ROOT / "services" / "video_pipeline" / ".venv" / "bin" / "python",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _deploy_openai_base_url(deploy_chat_url: str) -> str:
+    cleaned = (deploy_chat_url or "").strip().rstrip("/")
+    if not cleaned:
+        return "https://api-cdn.deploy.com/api/v1"
+    if cleaned.endswith("/chat/completions"):
+        return cleaned[: -len("/chat/completions")]
+    return cleaned
+
+
+def _video_progress_from_line(line: str) -> str | None:
+    if "[1.5/5]" in line:
+        return "[1/5] Đang rà soát nội dung và bố cục video..."
+    if "[1/5]" in line:
+        return "[1/5] Đang viết kịch bản Manim và thuyết minh..."
+    if "[2/5]" in line:
+        return "[2/5] Đang tạo giọng đọc VieNeuTTS..."
+    if "[3/5]" in line:
+        if "repair" in line.lower() or "ritl" in line.lower():
+            return "[3/5] Đang tinh chỉnh cảnh quay Manim..."
+        return "[3/5] Đang dựng hình ảnh Manim..."
+    if "[4/5]" in line:
+        return "[4/5] Đang tạo phụ đề đồng bộ..."
+    if "[5/5]" in line:
+        return "[5/5] Đang ghép âm thanh và xuất tệp MP4..."
+    return None
+
+
+def _read_video_duration(timeline_path: Path) -> float | None:
+    if not timeline_path.is_file():
+        return None
+    try:
+        data = json.loads(timeline_path.read_text(encoding="utf-8"))
+        segments = data.get("segments") if isinstance(data, dict) else None
+        if not isinstance(segments, list) or not segments:
+            return None
+        end_times = [float(item["end_time"]) for item in segments if isinstance(item, dict) and item.get("end_time") is not None]
+        return max(end_times) if end_times else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _terminate_process(proc: subprocess.Popen) -> None:
+    with suppress(Exception):
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def cleanup_abandoned(conn):

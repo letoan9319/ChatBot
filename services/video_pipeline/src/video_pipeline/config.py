@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 VALID_QUALITIES = ("l", "m", "h")
 VALID_TTS_PROVIDERS = ("auto", "vieneu", "edge", "gtts")
 VALID_VIENEU_DEVICES = ("cuda", "cpu")
+VALID_REASONING_EFFORTS = ("", "none", "low", "medium", "high", "max")
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class PipelineConfig:
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_api_key: str = field(default="", repr=False)
     llm_model: str = "qwen/qwen3-coder:free"
+    llm_reasoning_effort: str = "medium"
     llm_timeout_sec: float = 120.0
     llm_temperature: float = 0.2
     tts_provider: str = "vieneu"
@@ -94,10 +96,18 @@ def load_config(env_path: Path | None = None) -> PipelineConfig:
     vieneu_top_p = max(0.1, min(1.0, _parse_float(os.environ.get("VIDEO_VIENEU_TOP_P"), 0.9)))
     vieneu_rep_pen = max(1.0, min(1.5, _parse_float(os.environ.get("VIDEO_VIENEU_REPETITION_PENALTY"), 1.2)))
 
+    raw_effort = os.environ.get("VIDEO_LLM_REASONING_EFFORT")
+    reasoning_effort = "medium" if raw_effort is None else raw_effort.strip().lower()
+    if reasoning_effort not in VALID_REASONING_EFFORTS:
+        raise ValueError(
+            f"VIDEO_LLM_REASONING_EFFORT must be one of {VALID_REASONING_EFFORTS}, got {reasoning_effort!r}."
+        )
+
     return PipelineConfig(
         llm_base_url=os.environ.get("VIDEO_LLM_BASE_URL", "https://openrouter.ai/api/v1").strip().rstrip("/"),
         llm_api_key=os.environ.get("VIDEO_LLM_API_KEY", "").strip(),
         llm_model=os.environ.get("VIDEO_LLM_MODEL", "qwen/qwen3-coder:free").strip(),
+        llm_reasoning_effort=reasoning_effort,
         llm_timeout_sec=_parse_float(os.environ.get("VIDEO_LLM_TIMEOUT_SEC"), 120.0),
         llm_temperature=_parse_float(os.environ.get("VIDEO_LLM_TEMPERATURE"), 0.2),
         tts_provider=tts_provider,

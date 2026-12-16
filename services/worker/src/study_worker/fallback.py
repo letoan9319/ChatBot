@@ -207,6 +207,7 @@ class DeployFallbackModels:
                 research=research,
                 model=self.settings.deploy_chat_model,
                 chat_url=self.settings.deploy_chat_url or None,
+                reasoning_effort=self.settings.deploy_reasoning_effort,
             ):
                 if chunk:
                     saw_content = True
