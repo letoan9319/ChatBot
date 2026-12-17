@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 import queue
 import re
@@ -124,12 +125,37 @@ class Heartbeat(threading.Thread):
         self.lost = threading.Event()
         self.lock = threading.Lock()
         self.active = None
+        self._active_jobs = {}
         self.worker_id = "learnstep-worker"
 
     def set_active(self, job):
         with self.lock:
             self.active = job
             self.lost.clear()
+            self._active_jobs.clear()
+            if job is not None:
+                self._active_jobs[str(job["id"])] = (job, self.lost)
+
+    def register_active(self, job):
+        job_lost = threading.Event()
+        with self.lock:
+            self._active_jobs[str(job["id"])] = (job, job_lost)
+        return job_lost
+
+    def unregister_active(self, job_id):
+        with self.lock:
+            self._active_jobs.pop(str(job_id), None)
+            if self.active and str(self.active.get("id")) == str(job_id):
+                self.active = None
+
+    def is_job_lost(self, job_id=None):
+        if self.lost.is_set():
+            return True
+        if job_id is None:
+            return False
+        with self.lock:
+            entry = self._active_jobs.get(str(job_id))
+            return bool(entry and entry[1].is_set())
 
     def run(self):
         conn = None
@@ -138,7 +164,9 @@ class Heartbeat(threading.Thread):
                 if conn is None or conn.closed:
                     conn = connect(self.settings, lock_timeout="5s", statement_timeout="15s")
                 with self.lock:
-                    job = self.active
+                    tracked = list(self._active_jobs.values())
+                    if self.active is not None and str(self.active.get("id")) not in self._active_jobs:
+                        tracked.append((self.active, self.lost))
                 # Keep the heartbeat upsert autocommitted so a dropped socket cannot hold a row lock.
                 conn.execute(
                     """insert into public.worker_heartbeats(id,last_seen,ai_provider,chat_fallback_enabled)
@@ -147,7 +175,7 @@ class Heartbeat(threading.Thread):
                     chat_fallback_enabled=excluded.chat_fallback_enabled""",
                     (self.worker_id, self.settings.ai_provider, self.settings.chat_fallback in ("openrouter", "ollama")),
                 )
-                if job:
+                for job, job_lost in tracked:
                     with conn.transaction():
                         current = conn.execute(
                             "select id from public.jobs where id=%s and lease_token=%s and status='running' for update",
@@ -156,11 +184,12 @@ class Heartbeat(threading.Thread):
                         if current:
                             conn.execute("select pgmq.set_vt('study_jobs',%s,%s)", (job["queue_id"], LEASE_SECONDS))
                         else:
-                            with self.lock:
-                                if self.active and self.active.get("id") == job.get("id"):
-                                    self.lost.set()
+                            job_lost.set()
             except Exception as exc:
                 self.lost.set()
+                with self.lock:
+                    for _, job_lost in self._active_jobs.values():
+                        job_lost.set()
                 if conn:
                     with suppress(Exception):
                         conn.close()
@@ -174,45 +203,94 @@ class Heartbeat(threading.Thread):
                 conn.close()
 
 
-def claim(conn, *, mineru_available=False):
+def _is_lease_lost(heartbeat, job=None):
+    if heartbeat is None:
+        return False
+    checker = getattr(heartbeat, "is_job_lost", None)
+    if callable(checker) and job is not None and job.get("id") is not None:
+        return bool(checker(job["id"]))
+    return bool(heartbeat.lost.is_set())
+
+
+def _job_lane(kind):
+    if kind == "video":
+        return "video"
+    if kind == "ingest":
+        return "ingest"
+    return "fast"
+
+
+def claim_batch(conn, lane_capacity, *, mineru_available=False, limit=None):
+    remaining = {
+        lane: max(0, int(lane_capacity.get(lane, 0)))
+        for lane in ("fast", "ingest", "video")
+    }
+    total = sum(remaining.values())
+    if limit is not None:
+        total = min(total, max(0, int(limit)))
+    if total <= 0:
+        return []
+
+    claimed = []
     with conn.transaction():
-        message = conn.execute("select * from pgmq.read('study_jobs',%s,1)", (LEASE_SECONDS,)).fetchone()
-        if not message:
-            return None
-        job = conn.execute(
-            "select * from public.jobs where id=%s for update", (message["message"]["job_id"],)
-        ).fetchone()
-        if not job or job["status"] in ("completed", "failed"):
-            conn.execute("select pgmq.archive('study_jobs',%s)", (message["msg_id"],))
-            return None
-        if not mineru_available and job["kind"] == "ingest":
-            doc = conn.execute("select name,file_type from public.documents where id=%s", (job["document_id"],)).fetchone()
-            if doc and is_question_image(doc):
-                # Let the OCR worker take this job when it next holds the queue lock.
-                conn.execute("select pgmq.set_vt('study_jobs',%s,15)", (message["msg_id"],))
-                return None
-        exhausted = job["attempts"] >= 3
-        token = uuid4()
-        job = conn.execute(
-            """update public.jobs set status='running', attempts=least(attempts+1,3),lease_token=%s,
-            started_at=coalesce(started_at,now()),error=null where id=%s
-            returning *, (select scope from app_private.chat_document_scopes where job_id=jobs.id) as document_scope""",
-            (token, job["id"]),
-        ).fetchone()
-        # The public job contains selections, never the internal index IDs.
-        if scope := job.get("document_scope"):
-            job["selected_ids"] = job["payload"]["document_ids"]
-            job["payload"].update(scope)
-        if job["message_id"] and not exhausted:
-            conn.execute("delete from public.message_sources where message_id=%s", (job["message_id"],))
-            conn.execute(
-                """update public.messages set content='',status='generating',generation_provider=null,
-                   thinking_started_at=clock_timestamp(),thinking_ms=null,thinking_content=null where id=%s and user_id=%s""",
-                (job["message_id"], job["user_id"]),
-            )
-        job["queue_id"] = message["msg_id"]
-        job["exhausted"] = exhausted
-        return job
+        cursor = conn.execute("select * from pgmq.read('study_jobs',%s,%s)", (LEASE_SECONDS, total))
+        if hasattr(cursor, "fetchall"):
+            messages = cursor.fetchall()
+        else:
+            row = cursor.fetchone()
+            messages = [row] if row else []
+        if not messages:
+            return []
+        for message in messages:
+            job = conn.execute(
+                "select * from public.jobs where id=%s for update", (message["message"]["job_id"],)
+            ).fetchone()
+            if not job or job["status"] in ("completed", "failed"):
+                conn.execute("select pgmq.archive('study_jobs',%s)", (message["msg_id"],))
+                continue
+            lane = _job_lane(job.get("kind"))
+            if remaining.get(lane, 0) <= 0:
+                # Re-expose quickly so busy lanes do not head-of-line block free lanes.
+                conn.execute("select pgmq.set_vt('study_jobs',%s,5)", (message["msg_id"],))
+                continue
+            if not mineru_available and job["kind"] == "ingest":
+                doc = conn.execute("select name,file_type from public.documents where id=%s", (job["document_id"],)).fetchone()
+                if doc and is_question_image(doc):
+                    # Let the OCR worker take this job when it next holds the queue lock.
+                    conn.execute("select pgmq.set_vt('study_jobs',%s,15)", (message["msg_id"],))
+                    continue
+            exhausted = job["attempts"] >= 3
+            token = uuid4()
+            job = conn.execute(
+                """update public.jobs set status='running', attempts=least(attempts+1,3),lease_token=%s,
+                started_at=coalesce(started_at,now()),error=null where id=%s
+                returning *, (select scope from app_private.chat_document_scopes where job_id=jobs.id) as document_scope""",
+                (token, job["id"]),
+            ).fetchone()
+            # The public job contains selections, never the internal index IDs.
+            if scope := job.get("document_scope"):
+                job["selected_ids"] = job["payload"]["document_ids"]
+                job["payload"].update(scope)
+            if job["message_id"] and not exhausted:
+                conn.execute("delete from public.message_sources where message_id=%s", (job["message_id"],))
+                conn.execute(
+                    """update public.messages set content='',status='generating',generation_provider=null,
+                       thinking_started_at=clock_timestamp(),thinking_ms=null,thinking_content=null where id=%s and user_id=%s""",
+                    (job["message_id"], job["user_id"]),
+                )
+            job["queue_id"] = message["msg_id"]
+            job["exhausted"] = exhausted
+            remaining[lane] -= 1
+            claimed.append(job)
+    return claimed
+
+
+def claim(conn, *, mineru_available=False):
+    jobs = claim_batch(conn, {"fast": 1, "ingest": 1, "video": 1}, mineru_available=mineru_available, limit=1)
+    return jobs[0] if jobs else None
+
+
+_DEFAULT_CLAIM = claim
 
 
 def finish(conn, job):
@@ -313,7 +391,7 @@ class _StreamProgressFlusher:
         return self
 
     def raise_if_failed(self):
-        if self.pipeline.heartbeat.lost.is_set():
+        if _is_lease_lost(self.pipeline.heartbeat, self.job):
             if not self.async_enabled:
                 guard(self.pipeline.conn, self.job)
             raise LostLease()
@@ -410,29 +488,49 @@ class _StreamProgressFlusher:
 
 
 class Pipeline:
-    def __init__(self, settings, conn, models, vectors, heartbeat):
+    def __init__(
+        self,
+        settings,
+        conn,
+        models,
+        vectors,
+        heartbeat,
+        *,
+        gpu_semaphore=None,
+        storage=None,
+        r2=None,
+        owns_clients=True,
+    ):
         self.settings, self.conn = settings, conn
         self.models, self.vectors, self.heartbeat = models, vectors, heartbeat
+        self.gpu_semaphore = gpu_semaphore
         self._stream_conn = None
-        storage_headers = {"apikey": settings.supabase_key}
-        if not settings.supabase_key.startswith("sb_secret_"):
-            storage_headers["Authorization"] = f"Bearer {settings.supabase_key}"
-        self.storage = httpx.Client(
-            base_url=settings.supabase_url.rstrip("/"),
-            timeout=60,
-            headers=storage_headers,
-        )
-        self.r2 = (
-            R2Client(
-                settings.r2_endpoint,
-                settings.r2_bucket,
-                settings.r2_access_key_id,
-                settings.r2_secret_access_key,
-                timeout=60.0,
+        self._owns_clients = owns_clients
+        if storage is not None:
+            self.storage = storage
+        else:
+            storage_headers = {"apikey": settings.supabase_key}
+            if not settings.supabase_key.startswith("sb_secret_"):
+                storage_headers["Authorization"] = f"Bearer {settings.supabase_key}"
+            self.storage = httpx.Client(
+                base_url=settings.supabase_url.rstrip("/"),
+                timeout=60,
+                headers=storage_headers,
             )
-            if getattr(settings, "r2_configured", False)
-            else None
-        )
+        if r2 is not None or not owns_clients:
+            self.r2 = r2
+        else:
+            self.r2 = (
+                R2Client(
+                    settings.r2_endpoint,
+                    settings.r2_bucket,
+                    settings.r2_access_key_id,
+                    settings.r2_secret_access_key,
+                    timeout=60.0,
+                )
+                if getattr(settings, "r2_configured", False)
+                else None
+            )
 
     def _consume_r2_op(self, kind: str, count: int = 1):
         if isinstance(self.conn, psycopg.Connection):
@@ -554,7 +652,7 @@ class Pipeline:
             self._stream_conn = None
 
     def document(self, job):
-        if self.heartbeat.lost.is_set():
+        if _is_lease_lost(self.heartbeat, job):
             raise LostLease()
         doc = self.conn.execute(
             "select * from public.documents where id=%s and user_id=%s", (job["document_id"], job["user_id"])
@@ -736,7 +834,7 @@ class Pipeline:
     def chat_documents_on(self, conn, job, lock=False):
         ids = job["payload"]["document_ids"]
         if not ids and job["payload"].get("mode") in ("search", "research", "library"):
-            if self.heartbeat.lost.is_set():
+            if _is_lease_lost(self.heartbeat, job):
                 raise LostLease()
             return
         selected = job.get("selected_ids", ids)
@@ -764,7 +862,7 @@ class Pipeline:
             or row["vector_collection"] != self.vectors.collection for row in rows
         ):
             raise IndexMismatch()
-        if self.heartbeat.lost.is_set():
+        if _is_lease_lost(self.heartbeat, job):
             raise LostLease()
 
         return [str(row["id"]) for row in rows
@@ -774,7 +872,7 @@ class Pipeline:
         return self.chat_documents_on(getattr(self, "conn", None), job, lock=lock)
 
     def _save_partial_on(self, conn, job, content):
-        if self.heartbeat.lost.is_set():
+        if _is_lease_lost(self.heartbeat, job):
             raise LostLease()
         preserve_thinking = not content and getattr(self, "_preserve_reset_thinking", False)
         reset_thinking = not content and not preserve_thinking
@@ -837,7 +935,7 @@ class Pipeline:
         self._save_partial_on(self.conn, job, content)
 
     def _save_thinking_on(self, conn, job, elapsed, content=None):
-        if self.heartbeat.lost.is_set():
+        if _is_lease_lost(self.heartbeat, job):
             raise LostLease()
         clipped = content[:64000] if content else None
         elapsed_val = None if elapsed is None else max(0, int(elapsed))
@@ -1096,7 +1194,7 @@ class Pipeline:
             if not live_thinking or not step_line:
                 return
             trace_steps.append(step_line)
-            if self.heartbeat.lost.is_set():
+            if _is_lease_lost(self.heartbeat, job):
                 guard(self.conn, job)
                 raise LostLease()
             self.save_thinking(job, None, format_thinking_payload())
@@ -1412,7 +1510,7 @@ class Pipeline:
                         def check_review_active():
                             nonlocal last_review_check
                             now = time.monotonic()
-                            if self.heartbeat.lost.is_set() or now - last_review_check >= 1:
+                            if _is_lease_lost(self.heartbeat, job) or now - last_review_check >= 1:
                                 guard(self.conn, job)
                                 last_review_check = now
 
@@ -1670,43 +1768,71 @@ class Pipeline:
         env["VIDEO_LLM_MODEL"] = getattr(self.settings, "deploy_chat_model", "") or DEEPSEEK_FLASH
         env["VIDEO_LLM_REASONING_EFFORT"] = getattr(self.settings, "deploy_reasoning_effort", "medium") or "medium"
         env["VIDEO_TTS_PROVIDER"] = "vieneu"
+        env.setdefault("VIDEO_VIENEU_DEVICE", "cuda")
+        env.setdefault("VIDEO_VIENEU_BATCH_SIZE", "8")
+        env.setdefault("VIDEO_ENCODER", "auto")
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
 
-        line_queue: queue.Queue[str | None] = queue.Queue()
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(REPO_ROOT / "services" / "video_pipeline") if (REPO_ROOT / "services" / "video_pipeline").is_dir() else None,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        )
+        gpu_sem = getattr(self, "gpu_semaphore", None)
+        models_obj = getattr(self, "models", None)
+        gpu_held = False
 
-        def _reader():
-            try:
-                if proc.stdout is not None:
-                    for raw in proc.stdout:
-                        line_queue.put(raw.rstrip())
-            finally:
-                line_queue.put(None)
+        def _release_gpu_slot():
+            nonlocal gpu_held
+            if gpu_held and gpu_sem is not None:
+                gpu_held = False
+                gpu_sem.release()
 
-        reader_thread = threading.Thread(target=_reader, daemon=True)
-        reader_thread.start()
+        if gpu_sem is not None:
+            last_wait_guard = time.monotonic()
+            while not gpu_sem.acquire(timeout=1.0):
+                if _is_lease_lost(self.heartbeat, job):
+                    raise LostLease()
+                if time.monotonic() - last_wait_guard >= 3.0:
+                    guard(self.conn, job)
+                    last_wait_guard = time.monotonic()
+            gpu_held = True
 
-        tail_lines: list[str] = []
-        last_progress: str | None = None
-        last_guard = time.monotonic()
-        deadline = time.monotonic() + 720.0
+        proc = None
         cleanup = False
-        eof_seen = False
-
         try:
+            releaser = getattr(models_obj, "release_gpu", None)
+            if callable(releaser):
+                releaser()
+
+            line_queue: queue.Queue[str | None] = queue.Queue()
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(REPO_ROOT / "services" / "video_pipeline") if (REPO_ROOT / "services" / "video_pipeline").is_dir() else None,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+
+            def _reader():
+                try:
+                    if proc.stdout is not None:
+                        for raw in proc.stdout:
+                            line_queue.put(raw.rstrip())
+                finally:
+                    line_queue.put(None)
+
+            reader_thread = threading.Thread(target=_reader, daemon=True)
+            reader_thread.start()
+
+            tail_lines: list[str] = []
+            last_progress: str | None = None
+            last_guard = time.monotonic()
+            deadline = time.monotonic() + 720.0
+            eof_seen = False
+
             while not eof_seen or proc.poll() is None:
-                if self.heartbeat.lost.is_set():
+                if _is_lease_lost(self.heartbeat, job):
                     _terminate_process(proc)
                     raise LostLease()
                 if time.monotonic() > deadline:
@@ -1736,6 +1862,11 @@ class Pipeline:
                     tail_lines.append(line)
                     if len(tail_lines) > 25:
                         tail_lines.pop(0)
+                    if line.startswith("[timing]"):
+                        LOG.info("video_pipeline_timing job_id=%s %s", job["id"], line)
+                    if "[3/5]" in line and gpu_held:
+                        _release_gpu_slot()
+                        LOG.info("video_gpu_slot_released job_id=%s stage=3_manim", job["id"])
                     mapped = _video_progress_from_line(line)
                     if mapped and mapped != last_progress:
                         last_progress = mapped
@@ -1801,10 +1932,11 @@ class Pipeline:
             finish(self.conn, job)
             cleanup = True
         except Exception:
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 _terminate_process(proc)
             raise
         finally:
+            _release_gpu_slot()
             if cleanup:
                 shutil.rmtree(run_dir, ignore_errors=True)
 
@@ -1916,40 +2048,63 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
             getattr(settings, "question_ocr_available", getattr(settings, "mineru_available", False))
             and worker_id is None
         )
+        gpu_slots = max(1, int(getattr(settings, "worker_gpu_slots", 1)))
+        gpu_semaphore = threading.Semaphore(gpu_slots)
+        if callable(getattr(models, "set_gpu_semaphore", None)):
+            models.set_gpu_semaphore(gpu_semaphore)
+
         heartbeat = Heartbeat(settings)
         if ocr_available:
             heartbeat.worker_id = "learnstep-mineru"
         if worker_id:
             heartbeat.worker_id = worker_id
         heartbeat.start()
-        pipeline = Pipeline(settings, conn, models, vectors, heartbeat)
-        maintenance_at = 0
-        idle_since = time.monotonic()
-        LOG.info("worker_ready")
-        try:
-            while not stopped.is_set():
-                if time.monotonic() - maintenance_at > 60:
-                    if settings.ai_provider in ("ollama", "deploy") and maintenance_at:
-                        models.prepare()
-                    try:
-                        cleanup_abandoned(conn)
-                        pipeline.sweep_deleted_uploads()
-                    except Exception as exc:
-                        LOG.warning("maintenance_failed error_type=%s", type(exc).__name__)
-                    maintenance_at = time.monotonic()
-                job = claim(conn, mineru_available=ocr_available)
-                if not job:
-                    if idle_seconds is not None and time.monotonic() - idle_since >= idle_seconds:
-                        break
-                    stopped.wait(2)
-                    continue
-                heartbeat.set_active(job)
-                started = time.monotonic()
+
+        maintenance_pipeline = Pipeline(
+            settings,
+            conn,
+            models,
+            vectors,
+            heartbeat,
+            gpu_semaphore=gpu_semaphore,
+        )
+        shared_storage = maintenance_pipeline.storage
+        shared_r2 = maintenance_pipeline.r2
+
+        lane_limits = {
+            "fast": max(1, int(getattr(settings, "worker_fast_concurrency", 4))),
+            "ingest": max(1, int(getattr(settings, "worker_ingest_concurrency", 1))),
+            "video": max(1, int(getattr(settings, "worker_video_concurrency", 1))),
+        }
+        max_workers = max(1, sum(lane_limits.values()))
+        lane_active = {"fast": 0, "ingest": 0, "video": 0}
+        in_flight = {}
+
+        def _execute_job(job):
+            started = time.monotonic()
+            with connect(settings) as job_conn:
+                job_pipeline = Pipeline(
+                    settings,
+                    job_conn,
+                    models,
+                    vectors,
+                    heartbeat,
+                    gpu_semaphore=gpu_semaphore,
+                    storage=shared_storage,
+                    r2=shared_r2,
+                    owns_clients=False,
+                )
+                register_fn = getattr(heartbeat, "register_active", None)
+                unregister_fn = getattr(heartbeat, "unregister_active", None)
+                if callable(register_fn):
+                    register_fn(job)
+                else:
+                    heartbeat.set_active(job)
                 try:
                     if job["exhausted"]:
-                        fail(conn, job, "Công việc đã gián đoạn quá nhiều lần. Vui lòng thử lại.", permanent=True)
+                        fail(job_conn, job, "Công việc đã gián đoạn quá nhiều lần. Vui lòng thử lại.", permanent=True)
                     else:
-                        getattr(pipeline, job["kind"])(job)
+                        getattr(job_pipeline, job["kind"])(job)
                     LOG.info(
                         json.dumps(
                             {
@@ -1961,21 +2116,19 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
                         )
                     )
                 except Cancelled:
-                    fail(conn, job, "Tài liệu đã bị xóa hoặc thay đổi. Hãy chọn lại tài liệu.", permanent=True)
+                    fail(job_conn, job, "Tài liệu đã bị xóa hoặc thay đổi. Hãy chọn lại tài liệu.", permanent=True)
                 except InvalidDocument as exc:
-                    fail(conn, job, str(exc), permanent=True)
+                    fail(job_conn, job, str(exc), permanent=True)
                 except IndexMismatch:
-                    fail(conn, job, "Tài liệu dùng model embedding cũ. Hãy xóa và tải lại để lập chỉ mục.", permanent=True)
+                    fail(job_conn, job, "Tài liệu dùng model embedding cũ. Hãy xóa và tải lại để lập chỉ mục.", permanent=True)
                 except ProviderError as exc:
                     LOG.warning("provider_failed job_id=%s permanent=%s", str(job["id"]), exc.permanent)
-                    fail(conn, job, str(exc), permanent=exc.permanent, retry_seconds=exc.retry_after)
+                    fail(job_conn, job, str(exc), permanent=exc.permanent, retry_seconds=exc.retry_after)
                 except ChatStopped:
-                    conn.execute("select pgmq.archive('study_jobs',%s)", (job["queue_id"],))
+                    job_conn.execute("select pgmq.archive('study_jobs',%s)", (job["queue_id"],))
                     LOG.info("chat_stopped job_id=%s", job["id"])
                 except LostLease:
-                    # Stop instead of letting a stale attempt publish results.
-                    LOG.warning("lease_lost")
-                    raise
+                    LOG.warning("lease_lost job_id=%s", job["id"])
                 except Exception as exc:
                     log_payload = {
                         "job_id": str(job["id"]),
@@ -1987,15 +2140,81 @@ def serve(settings, *, stopped=None, idle_seconds=None, worker_id=None):
                         if exc.request is not None:
                             log_payload["path"] = exc.request.url.path
                     LOG.warning(json.dumps(log_payload))
-                    fail(conn, job, "Kết nối xử lý bị gián đoạn. Hệ thống tự thử lại tối đa 3 lần.")
+                    fail(job_conn, job, "Kết nối xử lý bị gián đoạn. Hệ thống tự thử lại tối đa 3 lần.")
                 finally:
-                    heartbeat.set_active(None)
+                    if callable(unregister_fn):
+                        unregister_fn(job["id"])
+                    else:
+                        heartbeat.set_active(None)
+                    job_pipeline.close_stream_conn()
+
+        maintenance_at = 0
+        idle_since = time.monotonic()
+        executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="learnstep-job")
+        LOG.info(
+            "worker_ready fast=%d ingest=%d video=%d gpu_slots=%d",
+            lane_limits["fast"],
+            lane_limits["ingest"],
+            lane_limits["video"],
+            gpu_slots,
+        )
+        try:
+            while not stopped.is_set():
+                done_futures = [fut for fut in list(in_flight) if fut.done()]
+                for fut in done_futures:
+                    _job_id, lane = in_flight.pop(fut)
+                    lane_active[lane] = max(0, lane_active[lane] - 1)
                     idle_since = time.monotonic()
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        LOG.warning("worker_task_unhandled error_type=%s", type(exc).__name__)
+
+                if time.monotonic() - maintenance_at > 60:
+                    if settings.ai_provider in ("ollama", "deploy") and maintenance_at:
+                        models.prepare()
+                    try:
+                        cleanup_abandoned(conn)
+                        maintenance_pipeline.sweep_deleted_uploads()
+                    except Exception as exc:
+                        LOG.warning("maintenance_failed error_type=%s", type(exc).__name__)
+                    maintenance_at = time.monotonic()
+
+                free_capacity = {
+                    lane: max(0, lane_limits[lane] - lane_active[lane])
+                    for lane in lane_limits
+                }
+                if claim is not _DEFAULT_CLAIM:
+                    single_job = claim(conn, mineru_available=ocr_available) if sum(free_capacity.values()) > 0 else None
+                    claimed_jobs = [single_job] if single_job else []
+                elif sum(free_capacity.values()) > 0:
+                    claimed_jobs = claim_batch(conn, free_capacity, mineru_available=ocr_available)
+                else:
+                    claimed_jobs = []
+                for job in claimed_jobs:
+                    lane = _job_lane(job.get("kind"))
+                    lane_active[lane] += 1
+                    fut = executor.submit(_execute_job, job)
+                    in_flight[fut] = (str(job["id"]), lane)
+                    idle_since = time.monotonic()
+
+                if not claimed_jobs:
+                    if not in_flight:
+                        if idle_seconds is not None and time.monotonic() - idle_since >= idle_seconds:
+                            break
+                        stopped.wait(2)
+                    else:
+                        wait(list(in_flight), timeout=0.5, return_when=FIRST_COMPLETED)
         finally:
+            executor.shutdown(wait=True)
             heartbeat.stopped.set()
             heartbeat.join(timeout=20)
-            pipeline.close_stream_conn()
-            pipeline.storage.close()
+            maintenance_pipeline.close_stream_conn()
+            if shared_r2 is not None:
+                with suppress(Exception):
+                    shared_r2.close()
+            with suppress(Exception):
+                shared_storage.close()
             models.close()
             vectors.client.close()
 

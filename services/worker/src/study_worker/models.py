@@ -1,7 +1,8 @@
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import logging
+import threading
 import time
 
 import httpx
@@ -32,6 +33,8 @@ class LocalModels:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.http = httpx.Client(base_url=settings.ollama_url, timeout=httpx.Timeout(180, connect=10))
+        self._gpu_lock = threading.RLock()
+        self._gpu_semaphore = None
         self._unloaded_models: set[str] = set()
         self._installed_models: set[str] | None = None
         self._active_fallback_model: str = ""
@@ -40,6 +43,27 @@ class LocalModels:
             if settings.tokenizer_path
             else Tokenizer.from_pretrained(settings.tokenizer_model)
         )
+
+    def _gpu_lock_obj(self):
+        lock = getattr(self, "_gpu_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._gpu_lock = lock
+        return lock
+
+    def set_gpu_semaphore(self, semaphore):
+        self._gpu_semaphore = semaphore
+
+    @contextmanager
+    def _gpu_guard(self):
+        sem = getattr(self, "_gpu_semaphore", None)
+        lock = self._gpu_lock_obj()
+        if sem is not None:
+            with sem, lock:
+                yield
+        else:
+            with lock:
+                yield
 
     def _unloaded_set(self) -> set[str]:
         unloaded = getattr(self, "_unloaded_models", None)
@@ -51,7 +75,21 @@ class LocalModels:
     def _unload_quietly(self, model: str) -> None:
         self._unloaded_set().discard(model)
         with suppress(httpx.HTTPError):
-            self.unload(model)
+            self._unload_unlocked(model)
+
+    def release_gpu(self) -> None:
+        """Unload active Ollama models so external CUDA tasks (e.g., VieNeu-TTS) can claim VRAM."""
+        candidates: list[str] = []
+        for attr in ("chat_model", "thinking_model", "embed_model"):
+            name = getattr(self.settings, attr, "")
+            if name and name not in candidates:
+                candidates.append(name)
+        fallback_model = getattr(self, "_active_fallback_model", "")
+        if fallback_model and fallback_model not in candidates:
+            candidates.append(fallback_model)
+        with self._gpu_lock_obj():
+            for model in candidates:
+                self._unload_quietly(model)
 
     def _local_fallback_chat_model(self) -> str | None:
         primary = getattr(self.settings, "chat_model", "")
@@ -74,7 +112,7 @@ class LocalModels:
     def count(self, text):
         return len(self.tokenizer.encode(text, add_special_tokens=False).ids)
 
-    def unload(self, model):
+    def _unload_unlocked(self, model):
         unloaded = self._unloaded_set()
         if model in unloaded:
             return
@@ -90,6 +128,10 @@ class LocalModels:
         if model == self.settings.embed_model:
             # Unloading embed_model precedes local chat or direct vision OCR.
             unloaded.discard(self.settings.chat_model)
+
+    def unload(self, model):
+        with self._gpu_guard():
+            self._unload_unlocked(model)
 
     def close(self):
         self.http.close()
@@ -110,22 +152,23 @@ class LocalModels:
         return candidates
 
     def embed(self, texts: list[str], *, query=False):
-        self.unload(self.settings.chat_model)
-        fallback_model = getattr(self, "_active_fallback_model", "")
-        if fallback_model and fallback_model != self.settings.chat_model:
-            self.unload(fallback_model)
-        if self.settings.thinking_model and self.settings.thinking_model != self.settings.chat_model:
-            self.unload(self.settings.thinking_model)
-        self._unloaded_set().discard(self.settings.embed_model)
-        response = self.http.post(
-            "/api/embed",
-            json={"model": self.settings.embed_model, "input": texts, "truncate": False, "keep_alive": "5m"},
-        )
-        response.raise_for_status()
-        vectors = response.json()["embeddings"]
-        if len(vectors) != len(texts) or any(len(vector) != 1024 for vector in vectors):
-            raise ValueError("Expected BGE-M3 dense embeddings of dimension 1024")
-        return vectors
+        with self._gpu_guard():
+            self._unload_unlocked(self.settings.chat_model)
+            fallback_model = getattr(self, "_active_fallback_model", "")
+            if fallback_model and fallback_model != self.settings.chat_model:
+                self._unload_unlocked(fallback_model)
+            if self.settings.thinking_model and self.settings.thinking_model != self.settings.chat_model:
+                self._unload_unlocked(self.settings.thinking_model)
+            self._unloaded_set().discard(self.settings.embed_model)
+            response = self.http.post(
+                "/api/embed",
+                json={"model": self.settings.embed_model, "input": texts, "truncate": False, "keep_alive": "5m"},
+            )
+            response.raise_for_status()
+            vectors = response.json()["embeddings"]
+            if len(vectors) != len(texts) or any(len(vector) != 1024 for vector in vectors):
+                raise ValueError("Expected BGE-M3 dense embeddings of dimension 1024")
+            return vectors
 
     def generate(
         self,
@@ -137,78 +180,79 @@ class LocalModels:
         on_thinking_token=None,
         question_images=(),
     ):
-        self.unload(self.settings.embed_model)
-        use_thinking = on_thinking is not None or on_thinking_token is not None
-        thinking_model = self.settings.thinking_model if use_thinking else ""
-        fallback_ctx = None
-        if thinking_model:
-            if thinking_model != self.settings.chat_model:
-                self.unload(self.settings.chat_model)
-            emitted_answer = False
-            try:
-                self._unloaded_set().discard(thinking_model)
-                for content in self._stream_chat(
-                    messages, thinking_model, research, on_thinking, on_thinking_token, question_images
-                ):
-                    emitted_answer = emitted_answer or bool(content)
-                    yield content
-                if emitted_answer:
-                    return
-            except OutputLimit:
-                if emitted_answer:
-                    raise
-            except httpx.HTTPStatusError as error:
-                status = error.response.status_code
-                if emitted_answer or (status not in (400, 404) and status < 500):
-                    raise
-                if status >= 500:
-                    fallback_ctx = FALLBACK_CONTEXT_TOKENS
-                    self._unload_quietly(thinking_model)
-            if on_reset is not None:
-                on_reset()
-            if thinking_model != self.settings.chat_model and thinking_model not in self._unloaded_set():
-                with suppress(httpx.HTTPError):
-                    self.unload(thinking_model)
+        with self._gpu_guard():
+            self._unload_unlocked(self.settings.embed_model)
+            use_thinking = on_thinking is not None or on_thinking_token is not None
+            thinking_model = self.settings.thinking_model if use_thinking else ""
+            fallback_ctx = None
+            if thinking_model:
+                if thinking_model != self.settings.chat_model:
+                    self._unload_unlocked(self.settings.chat_model)
+                emitted_answer = False
+                try:
+                    self._unloaded_set().discard(thinking_model)
+                    for content in self._stream_chat(
+                        messages, thinking_model, research, on_thinking, on_thinking_token, question_images
+                    ):
+                        emitted_answer = emitted_answer or bool(content)
+                        yield content
+                    if emitted_answer:
+                        return
+                except OutputLimit:
+                    if emitted_answer:
+                        raise
+                except httpx.HTTPStatusError as error:
+                    status = error.response.status_code
+                    if emitted_answer or (status not in (400, 404) and status < 500):
+                        raise
+                    if status >= 500:
+                        fallback_ctx = FALLBACK_CONTEXT_TOKENS
+                        self._unload_quietly(thinking_model)
+                if on_reset is not None:
+                    on_reset()
+                if thinking_model != self.settings.chat_model and thinking_model not in self._unloaded_set():
+                    with suppress(httpx.HTTPError):
+                        self._unload_unlocked(thinking_model)
 
-        active_model = self.settings.chat_model
-        active_ctx = fallback_ctx
-        tried_fallback_model = False
-        while True:
-            emitted_standard = False
-            self._unloaded_set().discard(active_model)
-            try:
-                for content in self._stream_chat(
-                    messages,
-                    active_model,
-                    research,
-                    None,
-                    None,
-                    question_images,
-                    num_ctx_override=active_ctx,
-                ):
-                    emitted_standard = emitted_standard or bool(content)
-                    yield content
-                return
-            except httpx.HTTPStatusError as error:
-                if emitted_standard or error.response.status_code < 500:
-                    raise
-                if active_ctx != FALLBACK_CONTEXT_TOKENS and not tried_fallback_model:
+            active_model = self.settings.chat_model
+            active_ctx = fallback_ctx
+            tried_fallback_model = False
+            while True:
+                emitted_standard = False
+                self._unloaded_set().discard(active_model)
+                try:
+                    for content in self._stream_chat(
+                        messages,
+                        active_model,
+                        research,
+                        None,
+                        None,
+                        question_images,
+                        num_ctx_override=active_ctx,
+                    ):
+                        emitted_standard = emitted_standard or bool(content)
+                        yield content
+                    return
+                except httpx.HTTPStatusError as error:
+                    if emitted_standard or error.response.status_code < 500:
+                        raise
+                    if active_ctx != FALLBACK_CONTEXT_TOKENS and not tried_fallback_model:
+                        if on_reset is not None:
+                            on_reset()
+                        self._unload_quietly(active_model)
+                        active_ctx = FALLBACK_CONTEXT_TOKENS
+                        continue
+                    alt = None if tried_fallback_model else self._local_fallback_chat_model()
+                    if not alt:
+                        raise
+                    tried_fallback_model = True
+                    LOG.warning("local_chat_model_oom_fallback primary=%s fallback=%s", self.settings.chat_model, alt)
                     if on_reset is not None:
                         on_reset()
                     self._unload_quietly(active_model)
-                    active_ctx = FALLBACK_CONTEXT_TOKENS
-                    continue
-                alt = None if tried_fallback_model else self._local_fallback_chat_model()
-                if not alt:
-                    raise
-                tried_fallback_model = True
-                LOG.warning("local_chat_model_oom_fallback primary=%s fallback=%s", self.settings.chat_model, alt)
-                if on_reset is not None:
-                    on_reset()
-                self._unload_quietly(active_model)
-                self._active_fallback_model = alt
-                active_model = alt
-                active_ctx = DEFAULT_CONTEXT_TOKENS
+                    self._active_fallback_model = alt
+                    active_model = alt
+                    active_ctx = DEFAULT_CONTEXT_TOKENS
 
     def _stream_chat(
         self,

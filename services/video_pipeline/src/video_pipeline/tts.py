@@ -170,6 +170,8 @@ def _create_vieneu_engine(device: str) -> Any:
     resolved_device = _resolve_vieneu_device(device)
     from vieneu import Vieneu
 
+    if resolved_device == "cuda":
+        return Vieneu(mode="v3turbo", device=resolved_device, backend="pytorch")
     return Vieneu(mode="v3turbo", device=resolved_device)
 
 
@@ -235,6 +237,62 @@ def _extract_cached_sentences(meta: dict[str, Any] | None) -> list[SentenceTimin
     return parsed if parsed else None
 
 
+def _infer_vieneu_sentences(
+    engine: Any,
+    sentences: list[str],
+    *,
+    voice_arg: Any,
+    temperature: float,
+    top_p: float,
+    repetition_penalty: float,
+    batch_size: int,
+) -> list[Any]:
+    infer_batch_fn = getattr(engine, "infer_batch", None)
+    if callable(infer_batch_fn) and len(sentences) > 1 and batch_size > 1:
+        active_bs = min(batch_size, len(sentences))
+        while active_bs >= 2:
+            try:
+                results = infer_batch_fn(
+                    sentences,
+                    voice=voice_arg,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    apply_watermark=False,
+                    batch_size=active_bs,
+                )
+                if len(results) != len(sentences):
+                    raise TTSError(
+                        f"VieNeu-TTS batched inference returned {len(results)} waveforms for {len(sentences)} sentences."
+                    )
+                return list(results)
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                if active_bs <= 2:
+                    break
+                active_bs = max(2, active_bs // 2)
+
+    return [
+        engine.infer(
+            text=sentence,
+            voice=voice_arg,
+            temperature=temperature,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            apply_watermark=False,
+        )
+        for sentence in sentences
+    ]
+
+
 def _synthesize_vieneu_sequential(
     script: VideoScript,
     audio_dir: Path,
@@ -245,6 +303,8 @@ def _synthesize_vieneu_sequential(
     top_p: float = 0.9,
     repetition_penalty: float = 1.2,
     sentence_pause_sec: float = 0.18,
+    batch_size: int = 8,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[list[Path], list[list[SentenceTiming]]]:
     import numpy as np
 
@@ -270,25 +330,57 @@ def _synthesize_vieneu_sequential(
     if all(item[4] is not None for item in plan):
         return [item[2] for item in plan], [item[4] or [] for item in plan]
 
+    resolved_device = _resolve_vieneu_device(device)
+    normalized_batch_size = max(1, int(batch_size))
     engine = None
     try:
         engine = _create_vieneu_engine(device)
+        if progress is not None:
+            if (device or "").strip().lower() == "cuda" and resolved_device == "cpu":
+                progress("[2/5] CUDA unavailable; VieNeu-TTS running on CPU.")
+            else:
+                backend_name = getattr(engine, "backend", "unknown")
+                progress(
+                    f"[2/5] VieNeu-TTS ready (backend={backend_name}, device={resolved_device}, batch_size={normalized_batch_size})."
+                )
+
         voice_arg = engine.get_preset_voice(requested_voice) if requested_voice else None
         sample_rate = int(getattr(engine, "sample_rate", 48_000) or 48_000)
         pause_samples = max(0, int(round(sample_rate * max(0.0, sentence_pause_sec))))
 
+        uncached_slices: dict[int, tuple[list[str], int, int]] = {}
+        flat_sentences: list[str] = []
+        for plan_idx, (_, narration, _out_path, _meta_path, cached_sentences) in enumerate(plan):
+            if cached_sentences is not None:
+                continue
+            sentences = split_narration_sentences(narration)
+            if not sentences:
+                raise TTSError("Cannot synthesize empty narration.")
+            start_offset = len(flat_sentences)
+            flat_sentences.extend(sentences)
+            uncached_slices[plan_idx] = (sentences, start_offset, len(flat_sentences))
+
+        raw_wavs = _infer_vieneu_sentences(
+            engine,
+            flat_sentences,
+            voice_arg=voice_arg,
+            temperature=temperature,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            batch_size=normalized_batch_size,
+        )
+
         out_paths: list[Path] = []
         all_sentence_timings: list[list[SentenceTiming]] = []
 
-        for _, narration, out_path, meta_path, cached_sentences in plan:
+        for plan_idx, (_, narration, out_path, meta_path, cached_sentences) in enumerate(plan):
             if cached_sentences is not None:
                 out_paths.append(out_path)
                 all_sentence_timings.append(cached_sentences)
                 continue
 
-            sentences = split_narration_sentences(narration)
-            if not sentences:
-                raise TTSError("Cannot synthesize empty narration.")
+            sentences, start_offset, end_offset = uncached_slices[plan_idx]
+            seg_raw_wavs = raw_wavs[start_offset:end_offset]
 
             out_path.parent.mkdir(parents=True, exist_ok=True)
             part_path = _part_path_for(out_path)
@@ -298,15 +390,7 @@ def _synthesize_vieneu_sequential(
                 sent_timings: list[SentenceTiming] = []
                 cursor = 0.0
 
-                for s_idx, sentence in enumerate(sentences):
-                    wav = engine.infer(
-                        text=sentence,
-                        voice=voice_arg,
-                        temperature=temperature,
-                        top_p=top_p,
-                        repetition_penalty=repetition_penalty,
-                        apply_watermark=False,
-                    )
+                for s_idx, (sentence, wav) in enumerate(zip(sentences, seg_raw_wavs, strict=True)):
                     wav_arr = np.asarray(wav, dtype=np.float32).reshape(-1)
                     if wav_arr.size == 0:
                         raise TTSError(f"VieNeu-TTS returned empty audio for sentence: {sentence!r}")
@@ -449,6 +533,7 @@ def synthesize_all_segments(
     delay_sec: float = 0.6,
     vieneu_voice: str = "",
     vieneu_device: str = "cuda",
+    vieneu_batch_size: int = 8,
     vieneu_temperature: float = 0.45,
     vieneu_top_p: float = 0.9,
     vieneu_repetition_penalty: float = 1.2,
@@ -476,6 +561,8 @@ def synthesize_all_segments(
                 temperature=vieneu_temperature,
                 top_p=vieneu_top_p,
                 repetition_penalty=vieneu_repetition_penalty,
+                batch_size=vieneu_batch_size,
+                progress=progress,
             )
             used_provider = "vieneu"
         except Exception as exc:

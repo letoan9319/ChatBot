@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 VALID_QUALITIES = ("l", "m", "h")
 VALID_TTS_PROVIDERS = ("auto", "vieneu", "edge", "gtts")
 VALID_VIENEU_DEVICES = ("cuda", "cpu")
+VALID_VIDEO_ENCODERS = ("auto", "nvenc", "cpu")
 VALID_REASONING_EFFORTS = ("", "none", "low", "medium", "high", "max")
 
 
@@ -27,9 +28,11 @@ class PipelineConfig:
     tts_provider: str = "vieneu"
     vieneu_voice: str = ""
     vieneu_device: str = "cuda"
+    vieneu_batch_size: int = 8
     vieneu_temperature: float = 0.45
     vieneu_top_p: float = 0.9
     vieneu_repetition_penalty: float = 1.2
+    video_encoder: str = "auto"
     tts_voice: str = "vi-VN-HoaiMyNeural"
     tts_rate: str = "+0%"
     tts_delay_sec: float = 0.6
@@ -89,6 +92,12 @@ def load_config(env_path: Path | None = None) -> PipelineConfig:
     if vieneu_device not in VALID_VIENEU_DEVICES:
         raise ValueError(f"VIDEO_VIENEU_DEVICE must be one of {VALID_VIENEU_DEVICES}, got {vieneu_device!r}.")
 
+    vieneu_batch_size = max(1, min(32, _parse_int(os.environ.get("VIDEO_VIENEU_BATCH_SIZE"), 8)))
+
+    video_encoder = os.environ.get("VIDEO_ENCODER", "auto").strip().lower() or "auto"
+    if video_encoder not in VALID_VIDEO_ENCODERS:
+        raise ValueError(f"VIDEO_ENCODER must be one of {VALID_VIDEO_ENCODERS}, got {video_encoder!r}.")
+
     output_raw = os.environ.get("VIDEO_OUTPUT_ROOT", "").strip()
     output_root = Path(output_raw).expanduser() if output_raw else (REPO_ROOT / "output" / "video_pipeline")
 
@@ -113,9 +122,11 @@ def load_config(env_path: Path | None = None) -> PipelineConfig:
         tts_provider=tts_provider,
         vieneu_voice=os.environ.get("VIDEO_VIENEU_VOICE", "").strip(),
         vieneu_device=vieneu_device,
+        vieneu_batch_size=vieneu_batch_size,
         vieneu_temperature=vieneu_temp,
         vieneu_top_p=vieneu_top_p,
         vieneu_repetition_penalty=vieneu_rep_pen,
+        video_encoder=video_encoder,
         tts_voice=os.environ.get("VIDEO_TTS_VOICE", "vi-VN-HoaiMyNeural").strip() or "vi-VN-HoaiMyNeural",
         tts_rate=os.environ.get("VIDEO_TTS_RATE", "+0%").strip() or "+0%",
         tts_delay_sec=max(0.0, _parse_float(os.environ.get("VIDEO_TTS_DELAY_SEC"), 0.6)),

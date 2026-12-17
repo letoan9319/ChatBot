@@ -2,6 +2,7 @@
 
 import logging
 import math
+import threading
 import time
 
 import httpx
@@ -24,7 +25,33 @@ class ChatFallbackModels:
         self.http = self.primary.http
         self.tokenizer = self.primary.tokenizer
         self.dimensions = self.primary.dimensions
+        self._tls = threading.local()
         self.last_generation_provider = None
+
+    def _tls_obj(self):
+        tls = getattr(self, "_tls", None)
+        if tls is None:
+            tls = threading.local()
+            self._tls = tls
+        return tls
+
+    @property
+    def last_generation_provider(self):
+        return getattr(self._tls_obj(), "last_generation_provider", None)
+
+    @last_generation_provider.setter
+    def last_generation_provider(self, value):
+        self._tls_obj().last_generation_provider = value
+
+    def set_gpu_semaphore(self, semaphore):
+        setter = getattr(self.primary, "set_gpu_semaphore", None)
+        if callable(setter):
+            setter(semaphore)
+
+    def release_gpu(self):
+        releaser = getattr(self.primary, "release_gpu", None)
+        if callable(releaser):
+            releaser()
 
     @property
     def supports_question_vision(self):
@@ -116,10 +143,44 @@ class DeployFallbackModels:
         self.http = self.local.http
         self.tokenizer = self.local.tokenizer
         self.dimensions = self.local.dimensions
+        self._tls = threading.local()
         self.last_generation_provider = None
         self._clock = clock or time.monotonic
+        self._cb_lock = threading.Lock()
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
+
+    def _tls_obj(self):
+        tls = getattr(self, "_tls", None)
+        if tls is None:
+            tls = threading.local()
+            self._tls = tls
+        return tls
+
+    def _cb_lock_obj(self):
+        lock = getattr(self, "_cb_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._cb_lock = lock
+        return lock
+
+    @property
+    def last_generation_provider(self):
+        return getattr(self._tls_obj(), "last_generation_provider", None)
+
+    @last_generation_provider.setter
+    def last_generation_provider(self, value):
+        self._tls_obj().last_generation_provider = value
+
+    def set_gpu_semaphore(self, semaphore):
+        setter = getattr(self.local, "set_gpu_semaphore", None)
+        if callable(setter):
+            setter(semaphore)
+
+    def release_gpu(self):
+        releaser = getattr(self.local, "release_gpu", None)
+        if callable(releaser):
+            releaser()
 
     @property
     def supports_question_vision(self):
@@ -152,20 +213,22 @@ class DeployFallbackModels:
         return candidates
 
     def _record_deploy_failure(self, exc):
-        self._consecutive_failures += 1
-        is_rate_or_permanent = isinstance(exc, ProviderError) and (
-            exc.permanent or "HTTP 429" in str(exc) or exc.retry_after != 60
-        )
-        if is_rate_or_permanent:
-            cooldown = min(300.0, max(15.0, float(exc.retry_after)))
-            self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
-        elif self._consecutive_failures >= self.settings.deploy_cb_failure_threshold:
-            cooldown = float(self.settings.deploy_cb_cooldown_seconds)
-            self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
+        with self._cb_lock_obj():
+            self._consecutive_failures += 1
+            is_rate_or_permanent = isinstance(exc, ProviderError) and (
+                exc.permanent or "HTTP 429" in str(exc) or exc.retry_after != 60
+            )
+            if is_rate_or_permanent:
+                cooldown = min(300.0, max(15.0, float(exc.retry_after)))
+                self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
+            elif self._consecutive_failures >= self.settings.deploy_cb_failure_threshold:
+                cooldown = float(self.settings.deploy_cb_cooldown_seconds)
+                self._circuit_open_until = max(self._circuit_open_until, self._clock() + cooldown)
+            failures = self._consecutive_failures
         LOG.warning(
             "deploy_chat_fallback provider=ollama error_type=%s failures=%d",
             type(exc).__name__,
-            self._consecutive_failures,
+            failures,
         )
 
     def generate(
@@ -194,8 +257,10 @@ class DeployFallbackModels:
             yield from self.local.generate(messages, **local_options)
 
         now = self._clock()
-        if self.settings.chat_fallback == "ollama" and now < self._circuit_open_until:
-            remaining_s = max(1, math.ceil(self._circuit_open_until - now))
+        with self._cb_lock_obj():
+            open_until = self._circuit_open_until
+        if self.settings.chat_fallback == "ollama" and now < open_until:
+            remaining_s = max(1, math.ceil(open_until - now))
             LOG.warning("deploy_circuit_open_fallback provider=ollama remaining_s=%d", remaining_s)
             yield from _run_local()
             return
@@ -230,8 +295,9 @@ class DeployFallbackModels:
                 raise ProviderError("Deploy.com trả về nội dung rỗng.")
         except OutputLimit:
             if saw_content:
-                self._consecutive_failures = 0
-                self._circuit_open_until = 0.0
+                with self._cb_lock_obj():
+                    self._consecutive_failures = 0
+                    self._circuit_open_until = 0.0
                 if on_reset is None:
                     yield from buffered
                 raise
@@ -252,8 +318,9 @@ class DeployFallbackModels:
             yield from _run_local()
             return
 
-        self._consecutive_failures = 0
-        self._circuit_open_until = 0.0
+        with self._cb_lock_obj():
+            self._consecutive_failures = 0
+            self._circuit_open_until = 0.0
         if on_reset is None:
             yield from buffered
 

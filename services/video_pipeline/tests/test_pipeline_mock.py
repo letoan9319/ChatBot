@@ -100,9 +100,18 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
         output_path.write_bytes(b"fake-m4a")
         return output_path
 
-    def fake_mux(raw_video: Path, master_audio: Path, srt_path: Path, output_path: Path, run_dir: Path, hardsub: bool = True) -> Path:
+    def fake_mux(
+        raw_video: Path,
+        master_audio: Path,
+        srt_path: Path,
+        output_path: Path,
+        run_dir: Path,
+        hardsub: bool = True,
+        **kwargs,
+    ) -> Path:
         assert srt_path.is_file()
         assert hardsub is True
+        assert kwargs.get("encoder") == "auto"
         output_path.write_bytes(b"fake-final-mp4")
         return output_path
 
@@ -113,11 +122,13 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
 
     config = PipelineConfig(output_root=tmp_path, max_retries=2)
     run_dir = tmp_path / "run_1"
+    progress_lines: list[str] = []
     result = pipeline.run_pipeline(
         config,
         question="Ve hinh tron",
         run_dir=run_dir,
         llm_client=fake_llm,
+        progress=progress_lines.append,
     )
 
     assert fake_llm.generate_calls == 1
@@ -131,6 +142,7 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
     assert (run_dir / "attempts" / "attempt_1_error.log").is_file()
     assert result.final_video_path.is_file()
     assert "Đoạn một" in result.subtitle_path.read_text(encoding="utf-8")
+    assert any("[timing] stage=total" in line for line in progress_lines)
 
 
 def test_run_pipeline_skips_review_when_disabled(tmp_path: Path, monkeypatch) -> None:

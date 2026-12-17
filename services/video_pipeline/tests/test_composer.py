@@ -1,14 +1,18 @@
 """Tests for SRT formatting, cue splitting, and FFmpeg filtergraph generation."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from video_pipeline import composer
 from video_pipeline.composer import (
     ComposerError,
+    build_hardsub_video_codec_args,
     build_master_audio_filter,
     build_subtitle_filter,
     format_srt_timestamp,
+    mux_video_audio_subtitles,
     split_subtitle_cues,
     write_srt,
 )
@@ -184,3 +188,53 @@ def test_build_subtitle_filter_rejects_drive_or_absolute_paths() -> None:
     assert build_subtitle_filter("subtitles.srt").startswith("subtitles=subtitles.srt:")
     with pytest.raises(ComposerError):
         build_subtitle_filter("C:\\tmp\\subtitles.srt")
+
+
+def test_build_hardsub_video_codec_args() -> None:
+    nvenc_args = build_hardsub_video_codec_args(True)
+    cpu_args = build_hardsub_video_codec_args(False)
+    assert "h264_nvenc" in nvenc_args
+    assert "-spatial-aq" in nvenc_args
+    assert "libx264" in cpu_args
+    assert "-crf" in cpu_args
+
+
+def test_mux_falls_back_from_nvenc_to_libx264_on_failure(tmp_path: Path, monkeypatch) -> None:
+    raw = tmp_path / "raw_video.mp4"
+    audio = tmp_path / "master_audio.m4a"
+    srt = tmp_path / "subtitles.srt"
+    out = tmp_path / "final.mp4"
+    raw.write_bytes(b"raw")
+    audio.write_bytes(b"m4a")
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+
+    commands: list[list[str]] = []
+    messages: list[str] = []
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(list(cmd))
+        if "h264_nvenc" in cmd:
+            return SimpleNamespace(returncode=1, stdout="", stderr="nvenc init failed")
+        out.write_bytes(b"encoded-mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(composer, "_require_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(composer, "has_nvenc_encoder", lambda _bin: True)
+    monkeypatch.setattr(composer.subprocess, "run", fake_run)
+
+    result = mux_video_audio_subtitles(
+        raw,
+        audio,
+        srt,
+        out,
+        tmp_path,
+        hardsub=True,
+        encoder="auto",
+        progress=messages.append,
+    )
+    assert result == out
+    assert len(commands) == 2
+    assert "h264_nvenc" in commands[0]
+    assert "libx264" in commands[1]
+    assert any("falling back to libx264" in m for m in messages)
+    assert any("libx264." in m for m in messages)

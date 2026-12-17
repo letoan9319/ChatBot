@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from video_pipeline import config as config_mod
 
 
@@ -14,6 +16,8 @@ def _clear_video_env(monkeypatch) -> None:
         "VIDEO_TTS_PROVIDER",
         "VIDEO_VIENEU_VOICE",
         "VIDEO_VIENEU_DEVICE",
+        "VIDEO_VIENEU_BATCH_SIZE",
+        "VIDEO_ENCODER",
         "VIDEO_DEFAULT_QUALITY",
         "VIDEO_OUTPUT_ROOT",
     ):
@@ -99,3 +103,29 @@ def test_load_config_reads_reasoning_effort_override(tmp_path: Path, monkeypatch
 
     cfg = config_mod.load_config()
     assert cfg.llm_reasoning_effort == "low"
+
+
+def test_load_config_reads_batch_size_and_encoder_with_clamping(tmp_path: Path, monkeypatch) -> None:
+    _clear_video_env(monkeypatch)
+    pipeline_dir = tmp_path / "services" / "video_pipeline"
+    pipeline_dir.mkdir(parents=True)
+    monkeypatch.setattr(config_mod, "PIPELINE_ROOT", pipeline_dir)
+    monkeypatch.setattr(config_mod, "REPO_ROOT", tmp_path)
+
+    (pipeline_dir / ".env").write_text(
+        "VIDEO_VIENEU_BATCH_SIZE=64\nVIDEO_ENCODER=nvenc\n",
+        encoding="utf-8",
+    )
+    cfg = config_mod.load_config()
+    assert cfg.vieneu_batch_size == 32
+    assert cfg.video_encoder == "nvenc"
+
+    monkeypatch.setenv("VIDEO_VIENEU_BATCH_SIZE", "0")
+    monkeypatch.setenv("VIDEO_ENCODER", "cpu")
+    cfg2 = config_mod.load_config()
+    assert cfg2.vieneu_batch_size == 1
+    assert cfg2.video_encoder == "cpu"
+
+    monkeypatch.setenv("VIDEO_ENCODER", "unknown")
+    with pytest.raises(ValueError, match="VIDEO_ENCODER"):
+        config_mod.load_config()

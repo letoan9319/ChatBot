@@ -206,3 +206,54 @@ def test_heartbeat_reports_deploy_provider_and_ollama_fallback(monkeypatch):
     hb.run()
 
     assert seen_params == [("learnstep-worker", "deploy", True)]
+
+
+def test_heartbeat_tracks_multiple_jobs_with_isolated_lease_loss(monkeypatch):
+    valid_tokens = {"job-1": "tok-1"}
+    set_vt_calls = []
+
+    class FakeConn:
+        closed = False
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def execute(self, sql, params=()):
+            if "from public.jobs" in sql:
+                job_id, lease_token = params
+                match = valid_tokens.get(job_id) == lease_token
+                return SimpleNamespace(fetchone=lambda: {"id": job_id} if match else None)
+            if "pgmq.set_vt" in sql:
+                set_vt_calls.append(params[0])
+            return SimpleNamespace(fetchone=lambda: None)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(worker_main, "connect", lambda _settings, **_kwargs: FakeConn())
+
+    class TickStop:
+        def __init__(self):
+            self.remaining = 1
+
+        def is_set(self):
+            return self.remaining <= 0
+
+        def wait(self, _seconds):
+            self.remaining -= 1
+            return self.remaining <= 0
+
+    hb = worker_main.Heartbeat(_settings())
+    hb.stopped = TickStop()
+    hb.register_active({"id": "job-1", "lease_token": "tok-1", "queue_id": 101})
+    hb.register_active({"id": "job-2", "lease_token": "stale", "queue_id": 102})
+    hb.run()
+
+    assert set_vt_calls == [101]
+    assert hb.is_job_lost("job-1") is False
+    assert hb.is_job_lost("job-2") is True
+    assert hb.lost.is_set() is False
+
+    hb.unregister_active("job-2")
+    assert hb.is_job_lost("job-2") is False

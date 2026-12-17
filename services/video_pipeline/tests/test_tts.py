@@ -219,3 +219,98 @@ def test_edge_only_mode_raises_on_failure(tmp_path: Path, monkeypatch) -> None:
             provider="edge",
             delay_sec=0.0,
         )
+
+
+def test_vieneu_uses_infer_batch_across_segments_and_handles_oom_fallback(tmp_path: Path, monkeypatch) -> None:
+    batch_calls: list[tuple[list[str], int]] = []
+    single_calls: list[str] = []
+
+    class BatchedVieneuEngine:
+        sample_rate = 10
+        backend = "pytorch"
+
+        def get_preset_voice(self, name: str):
+            return {"name": name}
+
+        def infer_batch(self, texts, *, voice=None, batch_size=None, **kwargs):
+            batch_calls.append((list(texts), int(batch_size or 1)))
+            if len(batch_calls) == 1 and int(batch_size or 1) > 2:
+                raise RuntimeError("CUDA out of memory")
+            return [[0.2] * 10 for _ in texts]
+
+        def infer(self, *, text: str, **kwargs):
+            single_calls.append(text)
+            return [0.1] * 10
+
+        def save(self, audio, out_path: str) -> None:
+            Path(out_path).write_bytes(b"RIFF-fake-wav")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(tts, "_create_vieneu_engine", lambda _dev: BatchedVieneuEngine())
+    monkeypatch.setattr(tts, "_resolve_vieneu_device", lambda _dev: "cuda")
+    monkeypatch.setattr(tts, "probe_duration", lambda _p: 2.0)
+
+    script = VideoScript(
+        title="Batch Test",
+        segments=[
+            SegmentSpec(id="seg_1", narration="Một. Hai.", code="self.wait(1)"),
+            SegmentSpec(id="seg_2", narration="Ba. Bốn.", code="self.wait(1)"),
+        ],
+    )
+    messages: list[str] = []
+    timings, _ = tts.synthesize_all_segments(
+        script,
+        tmp_path,
+        voice="",
+        rate="+0%",
+        gap_sec=0.35,
+        provider="vieneu",
+        vieneu_device="cuda",
+        vieneu_batch_size=4,
+        progress=messages.append,
+    )
+
+    assert batch_calls == [
+        (["Một.", "Hai.", "Ba.", "Bốn."], 4),
+        (["Một.", "Hai.", "Ba.", "Bốn."], 2),
+    ]
+    assert single_calls == []
+    assert [len(t.sentence_timings) for t in timings] == [2, 2]
+    assert any("backend=pytorch, device=cuda, batch_size=4" in m for m in messages)
+
+    # Persistent OOM even at batch_size=2 falls back cleanly to single engine.infer calls.
+    class AlwaysOOMBatchEngine(BatchedVieneuEngine):
+        def infer_batch(self, texts, *, batch_size=None, **kwargs):
+            raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(tts, "_create_vieneu_engine", lambda _dev: AlwaysOOMBatchEngine())
+    tts.synthesize_all_segments(
+        script,
+        tmp_path / "oom_fallback",
+        voice="",
+        rate="+0%",
+        gap_sec=0.35,
+        provider="vieneu",
+        vieneu_device="cuda",
+        vieneu_batch_size=4,
+    )
+    assert single_calls == ["Một.", "Hai.", "Ba.", "Bốn."]
+
+
+def test_create_vieneu_engine_forces_pytorch_backend_on_cuda(monkeypatch) -> None:
+    import sys
+    import types
+
+    seen_calls: list[dict] = []
+
+    def fake_vieneu(**kwargs):
+        seen_calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(tts, "_resolve_vieneu_device", lambda _d: "cuda")
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=fake_vieneu))
+
+    tts._create_vieneu_engine("cuda")
+    assert seen_calls == [{"mode": "v3turbo", "device": "cuda", "backend": "pytorch"}]

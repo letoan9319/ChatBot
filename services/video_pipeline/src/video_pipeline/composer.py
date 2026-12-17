@@ -1,11 +1,14 @@
 """Subtitle (.srt) generation and FFmpeg audio/video/subtitle composition."""
 
+from functools import lru_cache
 import math
 from pathlib import Path
 import re
 import shutil
 import subprocess
+from typing import Callable
 
+from .config import VALID_VIDEO_ENCODERS
 from .models import RenderedSegmentTiming, SegmentAudioTiming
 
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;,])\s+")
@@ -291,6 +294,58 @@ def build_master_audio(
     return output_path
 
 
+@lru_cache(maxsize=4)
+def has_nvenc_encoder(ffmpeg_bin: str) -> bool:
+    """Return True if FFmpeg reports h264_nvenc support."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except Exception:
+        return False
+    return proc.returncode == 0 and "h264_nvenc" in (proc.stdout or "")
+
+
+def build_hardsub_video_codec_args(use_nvenc: bool) -> list[str]:
+    """Return FFmpeg video codec flags for NVENC hardware encoding or libx264 CPU encoding."""
+    if use_nvenc:
+        return [
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p6",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            "20",
+            "-b:v",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-spatial-aq",
+            "1",
+            "-temporal-aq",
+            "1",
+        ]
+    return [
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "18",
+        "-preset",
+        "medium",
+    ]
+
+
 def build_subtitle_filter(srt_filename: str = "subtitles.srt") -> str:
     """Return an FFmpeg subtitles filter using a relative filename safe on Windows."""
     if ":" in srt_filename or "\\" in srt_filename or "/" in srt_filename:
@@ -309,8 +364,15 @@ def mux_video_audio_subtitles(
     output_path: Path,
     run_dir: Path,
     hardsub: bool = True,
+    *,
+    encoder: str = "auto",
+    progress: Callable[[str], None] | None = None,
 ) -> Path:
     """Mux raw video, synchronized master audio, and SRT subtitles into final MP4."""
+    normalized_encoder = (encoder or "auto").strip().lower()
+    if normalized_encoder not in VALID_VIDEO_ENCODERS:
+        raise ComposerError(f"Unsupported video encoder {encoder!r}; expected one of {VALID_VIDEO_ENCODERS}.")
+
     ffmpeg_bin = _require_ffmpeg()
     local_srt = run_dir / srt_path.name
     if srt_path.resolve() != local_srt.resolve():
@@ -318,63 +380,90 @@ def mux_video_audio_subtitles(
 
     if hardsub:
         sub_filter = build_subtitle_filter(local_srt.name)
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-i",
-            str(raw_video),
-            "-i",
-            str(master_audio),
-            "-vf",
-            sub_filter,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "18",
-            "-preset",
-            "medium",
-            "-c:a",
-            "copy",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            str(output_path),
-        ]
-    else:
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-i",
-            str(raw_video),
-            "-i",
-            str(master_audio),
-            "-i",
-            local_srt.name,
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-map",
-            "2:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            "-c:s",
-            "mov_text",
-            "-metadata:s:s:0",
-            "language=vie",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            str(output_path),
-        ]
+
+        def _build_hardsub_cmd(use_nvenc: bool) -> list[str]:
+            return [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(raw_video),
+                "-i",
+                str(master_audio),
+                "-vf",
+                sub_filter,
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                *build_hardsub_video_codec_args(use_nvenc),
+                "-c:a",
+                "copy",
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+
+        try_nvenc = (normalized_encoder == "nvenc") or (
+            normalized_encoder == "auto" and has_nvenc_encoder(ffmpeg_bin)
+        )
+        proc = subprocess.run(
+            _build_hardsub_cmd(try_nvenc),
+            cwd=run_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        used_nvenc = try_nvenc
+        if try_nvenc and (proc.returncode != 0 or not output_path.is_file()):
+            output_path.unlink(missing_ok=True)
+            if progress is not None:
+                progress("[5/5] NVENC encode failed; falling back to libx264...")
+            proc = subprocess.run(
+                _build_hardsub_cmd(False),
+                cwd=run_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            used_nvenc = False
+        if proc.returncode != 0 or not output_path.is_file():
+            raise ComposerError(f"FFmpeg final mux failed:\n{proc.stderr.strip()}")
+        if progress is not None:
+            codec_label = "h264_nvenc" if used_nvenc else "libx264"
+            progress(f"[5/5] Final MP4 encoded with {codec_label}.")
+        return output_path
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(raw_video),
+        "-i",
+        str(master_audio),
+        "-i",
+        local_srt.name,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-map",
+        "2:0",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "copy",
+        "-c:s",
+        "mov_text",
+        "-metadata:s:s:0",
+        "language=vie",
+        "-shortest",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
 
     proc = subprocess.run(cmd, cwd=run_dir, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not output_path.is_file():

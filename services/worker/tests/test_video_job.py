@@ -219,3 +219,79 @@ def test_video_job_fails_permanently_without_r2_or_venv(sandbox_dir: Path, monke
     with pytest.raises(ProviderError, match="pipeline tạo video") as exc_venv:
         pipeline.video(job)
     assert exc_venv.value.permanent is True
+
+
+def test_video_job_releases_ollama_gpu_and_frees_semaphore_at_manim_stage(sandbox_dir: Path, monkeypatch):
+    vp_python = sandbox_dir / "vp_python.exe"
+    vp_python.write_text("stub", encoding="utf-8")
+
+    monkeypatch.setattr("study_worker.main.REPO_ROOT", sandbox_dir)
+    monkeypatch.setattr("study_worker.main.guard", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("study_worker.main.finish", lambda *_args, **_kwargs: None)
+
+    events = []
+    sem = threading.Semaphore(1)
+
+    class FakeModels:
+        def release_gpu(self):
+            # Must still hold the GPU semaphore while releasing Ollama VRAM.
+            assert sem.acquire(blocking=False) is False
+            events.append("release_gpu")
+
+    def fake_popen(cmd, **kwargs):
+        out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "final.mp4").write_bytes(b"mp4-binary-data")
+        (out_dir / "actual_timeline.json").write_text(
+            json.dumps({"segments": [{"id": "seg_1", "end_time": 8.0}]}),
+            encoding="utf-8",
+        )
+        assert kwargs["env"]["VIDEO_VIENEU_DEVICE"] == "cuda"
+        assert kwargs["env"]["VIDEO_VIENEU_BATCH_SIZE"] == "8"
+        assert kwargs["env"]["VIDEO_ENCODER"] == "auto"
+
+        def _lines():
+            yield "[1/5] Generating Manim script...\n"
+            yield "[2/5] Synthesizing TTS audio...\n"
+            # Semaphore is still held while VieNeu-TTS CUDA runs.
+            assert sem.acquire(blocking=False) is False
+            yield "[3/5] Building and rendering Manim scene...\n"
+            # Wait briefly for reader + main loop to process [3/5] and release GPU slot.
+            for _ in range(50):
+                if sem.acquire(blocking=False):
+                    sem.release()
+                    events.append("gpu_freed_before_manim_done")
+                    break
+                threading.Event().wait(0.02)
+            yield "[5/5] Muxing...\n"
+
+        return SimpleNamespace(
+            stdout=_lines(),
+            poll=lambda: 0,
+            wait=lambda timeout=None: 0,
+            returncode=0,
+        )
+
+    monkeypatch.setattr("study_worker.main.subprocess.Popen", fake_popen)
+
+    pipeline = Pipeline.__new__(Pipeline)
+    pipeline.settings = _base_settings(video_pipeline_python=str(vp_python))
+    pipeline.conn = _FakeConn()
+    pipeline.r2 = _FakeR2()
+    pipeline.heartbeat = SimpleNamespace(lost=threading.Event())
+    pipeline.gpu_semaphore = sem
+    pipeline.models = FakeModels()
+
+    pipeline.video({
+        "id": "job-gpu",
+        "kind": "video",
+        "user_id": "user-1",
+        "attempts": 1,
+        "payload": {"studio_item_id": "item-1", "topic": "Tích phân", "quality": "m"},
+    })
+
+    assert "release_gpu" in events
+    assert "gpu_freed_before_manim_done" in events
+    # Semaphore is available after pipeline.video finishes.
+    assert sem.acquire(blocking=False) is True
+    sem.release()

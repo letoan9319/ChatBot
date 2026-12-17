@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 
+from .composer import has_nvenc_encoder
 from .config import load_config
 from .demo import build_demo_script
 from .models import PipelineResult, VideoScript
@@ -20,13 +21,21 @@ def _check_doctor() -> int:
     required_modules = ("manim", "vieneu", "torch", "edge_tts", "gtts", "httpx", "pydantic")
 
     all_ok = True
+    ffmpeg_path = None
     print("Environment check (learnstep-video):")
     for binary in required_binaries:
         resolved = shutil.which(binary)
+        if binary == "ffmpeg":
+            ffmpeg_path = resolved
         status = "OK" if resolved else "MISSING"
         if not resolved:
             all_ok = False
         print(f"  [{status}] bin:{binary} -> {resolved or 'not found on PATH'}")
+
+    if ffmpeg_path:
+        nvenc_status = "OK" if has_nvenc_encoder(ffmpeg_path) else "WARN"
+        nvenc_note = "available" if nvenc_status == "OK" else "unavailable (will fall back to libx264)"
+        print(f"  [{nvenc_status}] ffmpeg:h264_nvenc -> {nvenc_note}")
 
     for mod in required_modules:
         found = importlib.util.find_spec(mod) is not None
@@ -47,9 +56,10 @@ def _check_doctor() -> int:
 
     llm_status = "OK" if config.llm_configured else "WARN"
     key_note = "configured" if config.llm_api_key else "empty (required for non-local LLM endpoints)"
-    print(f"  [OK] quality:default={config.default_quality}")
+    print(f"  [OK] quality:default={config.default_quality} encoder={config.video_encoder}")
     print(
         f"  [OK] tts:provider={config.tts_provider} vieneu_device={config.vieneu_device} "
+        f"vieneu_batch_size={config.vieneu_batch_size} "
         f"vieneu_voice={config.vieneu_voice or 'default'} edge_voice={config.tts_voice}"
     )
     print(f"  [{llm_status}] llm:{config.llm_base_url} model={config.llm_model} key={key_note}")

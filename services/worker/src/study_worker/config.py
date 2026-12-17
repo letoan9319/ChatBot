@@ -81,6 +81,10 @@ class Settings:
     deploy_cb_cooldown_seconds: float = 45.0
     video_pipeline_python: str = ""
     video_pipeline_quality: str = ""
+    worker_fast_concurrency: int = 4
+    worker_ingest_concurrency: int = 1
+    worker_video_concurrency: int = 1
+    worker_gpu_slots: int = 1
 
     @property
     def r2_configured(self):
@@ -151,6 +155,10 @@ class Settings:
         video_pipeline_quality = os.getenv("VIDEO_PIPELINE_QUALITY", "").strip().lower()
         if video_pipeline_quality and video_pipeline_quality not in VALID_VIDEO_QUALITIES:
             raise ValueError(f"VIDEO_PIPELINE_QUALITY must be one of {VALID_VIDEO_QUALITIES}.")
+        worker_fast_concurrency = int(os.getenv("WORKER_FAST_CONCURRENCY", "4"))
+        worker_ingest_concurrency = int(os.getenv("WORKER_INGEST_CONCURRENCY", "1"))
+        worker_video_concurrency = int(os.getenv("WORKER_VIDEO_CONCURRENCY", "1"))
+        worker_gpu_slots = int(os.getenv("WORKER_GPU_SLOTS", "1"))
         if remote and chat_model in ("deepseek/deepseek-v4.1-flash-1017", "deepseek-ai/deepseek-v4.1-flash-1017"):
             if not deploy_api_key:
                 raise ValueError("CHAT_MODEL is the legacy DeepSeek ID. Set DEPLOY_API_KEY to use Deploy.com.")
@@ -207,6 +215,10 @@ class Settings:
             deploy_cb_cooldown_seconds=deploy_cb_cooldown_seconds,
             video_pipeline_python=video_pipeline_python,
             video_pipeline_quality=video_pipeline_quality,
+            worker_fast_concurrency=worker_fast_concurrency,
+            worker_ingest_concurrency=worker_ingest_concurrency,
+            worker_video_concurrency=worker_video_concurrency,
+            worker_gpu_slots=worker_gpu_slots,
         )
         if settings.r2_configured:
             parsed_r2 = urlparse(settings.r2_endpoint)
@@ -227,6 +239,14 @@ class Settings:
             raise ValueError("DEPLOY_CB_FAILURE_THRESHOLD must be at least 1.")
         if settings.deploy_cb_cooldown_seconds < 5:
             raise ValueError("DEPLOY_CB_COOLDOWN_SECONDS must be at least 5 seconds.")
+        if not 1 <= settings.worker_fast_concurrency <= 16:
+            raise ValueError("WORKER_FAST_CONCURRENCY must be between 1 and 16.")
+        if not 1 <= settings.worker_ingest_concurrency <= 4:
+            raise ValueError("WORKER_INGEST_CONCURRENCY must be between 1 and 4.")
+        if not 1 <= settings.worker_video_concurrency <= 2:
+            raise ValueError("WORKER_VIDEO_CONCURRENCY must be between 1 and 2.")
+        if not 1 <= settings.worker_gpu_slots <= 2:
+            raise ValueError("WORKER_GPU_SLOTS must be between 1 and 2.")
         if settings.searxng_url:
             search_url = urlparse(settings.searxng_url)
             local_search = search_url.hostname in ("localhost", "127.0.0.1", "::1")

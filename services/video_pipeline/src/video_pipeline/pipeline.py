@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Callable
 from uuid import uuid4
 
@@ -71,22 +72,27 @@ def run_pipeline(
         owns_llm = True
 
     try:
+        pipeline_started = time.monotonic()
         if script is None:
             if client is None:
                 client = OpenAICompatClient(config)
                 owns_llm = True
             _emit(progress, f"[1/5] Generating Manim script with {config.llm_model}...")
+            t_stage = time.monotonic()
             current_script = client.generate_script(question or "")
+            _emit(progress, f"[timing] stage=script seconds={time.monotonic() - t_stage:.2f}")
             if review_enabled:
                 (attempts_dir / "draft_script.json").write_text(
                     current_script.model_dump_json(indent=2),
                     encoding="utf-8",
                 )
                 _emit(progress, "[1.5/5] Reviewing script for factual and visual accuracy...")
+                t_review = time.monotonic()
                 try:
                     current_script = client.review_script(question or "", current_script)
                 except LLMError as exc:
                     _emit(progress, f"[1.5/5] Review skipped ({exc}); using initial script.")
+                _emit(progress, f"[timing] stage=review seconds={time.monotonic() - t_review:.2f}")
         else:
             _emit(progress, "[1/5] Using provided structured VideoScript...")
             current_script = script
@@ -95,6 +101,7 @@ def run_pipeline(
         script_path.write_text(current_script.model_dump_json(indent=2), encoding="utf-8")
 
         _emit(progress, f"[2/5] Synthesizing TTS audio ({resolved_tts_provider}) and measuring durations...")
+        t_tts = time.monotonic()
         audio_timings, timings_path = synthesize_all_segments(
             current_script,
             work_dir,
@@ -105,16 +112,19 @@ def run_pipeline(
             delay_sec=config.tts_delay_sec,
             vieneu_voice=resolved_vieneu_voice,
             vieneu_device=config.vieneu_device,
+            vieneu_batch_size=config.vieneu_batch_size,
             vieneu_temperature=config.vieneu_temperature,
             vieneu_top_p=config.vieneu_top_p,
             vieneu_repetition_penalty=config.vieneu_repetition_penalty,
             progress=progress,
         )
+        _emit(progress, f"[timing] stage=tts seconds={time.monotonic() - t_tts:.2f}")
 
         scene_path = work_dir / "scene.py"
         raw_video_path: Path | None = None
         actual_timeline: list[RenderedSegmentTiming] = []
         attempts_used = 0
+        t_manim = time.monotonic()
 
         for attempt in range(1, retries + 2):
             attempts_used = attempt
@@ -143,6 +153,7 @@ def run_pipeline(
                 )
                 if needs_audio_refresh:
                     _emit(progress, "[3/5] Repair altered segments; re-synthesizing TTS audio...")
+                    t_tts_repair = time.monotonic()
                     audio_timings, timings_path = synthesize_all_segments(
                         current_script,
                         work_dir,
@@ -153,19 +164,25 @@ def run_pipeline(
                         delay_sec=config.tts_delay_sec,
                         vieneu_voice=resolved_vieneu_voice,
                         vieneu_device=config.vieneu_device,
+                        vieneu_batch_size=config.vieneu_batch_size,
                         vieneu_temperature=config.vieneu_temperature,
                         vieneu_top_p=config.vieneu_top_p,
                         vieneu_repetition_penalty=config.vieneu_repetition_penalty,
                         progress=progress,
                     )
+                    _emit(progress, f"[timing] stage=tts_repair seconds={time.monotonic() - t_tts_repair:.2f}")
 
+        _emit(progress, f"[timing] stage=manim seconds={time.monotonic() - t_manim:.2f}")
         assert raw_video_path is not None
         actual_timeline_path = work_dir / "actual_timeline.json"
 
         _emit(progress, "[4/5] Generating aligned Vietnamese subtitles (.srt)...")
+        t_sub = time.monotonic()
         subtitle_path = write_srt(audio_timings, actual_timeline, work_dir / "subtitles.srt")
+        _emit(progress, f"[timing] stage=subtitles seconds={time.monotonic() - t_sub:.2f}")
 
         _emit(progress, "[5/5] Building synchronized master audio and muxing final MP4 via FFmpeg...")
+        t_ffmpeg = time.monotonic()
         master_audio_path = build_master_audio(
             audio_timings,
             actual_timeline,
@@ -179,7 +196,11 @@ def run_pipeline(
             work_dir / "final.mp4",
             run_dir=work_dir,
             hardsub=hardsub,
+            encoder=config.video_encoder,
+            progress=progress,
         )
+        _emit(progress, f"[timing] stage=ffmpeg seconds={time.monotonic() - t_ffmpeg:.2f}")
+        _emit(progress, f"[timing] stage=total seconds={time.monotonic() - pipeline_started:.2f}")
 
         return PipelineResult(
             run_dir=work_dir,
