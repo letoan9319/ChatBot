@@ -218,7 +218,7 @@ export function StudyStudio({
   const [activeDrawer, setActiveDrawer] = useState<StudioItemKind | null>(initialDrawer);
   const [topic, setTopic] = useState(defaultTopic);
   const [topicTouched, setTopicTouched] = useState(false);
-  const [subject, setSubject] = useState<Subject>(chatSubject || "calculus");
+  const [subject, setSubject] = useState<Subject | "">(chatSubject);
   const [quality, setQuality] = useState<"l" | "m" | "h">("m");
   const [voice, setVoice] = useState("");
   const [cardCountInput, setCardCountInput] = useState("10");
@@ -270,7 +270,7 @@ export function StudyStudio({
   }, []);
 
   useEffect(() => {
-    if (chatSubject) setSubject(chatSubject);
+    setSubject(chatSubject);
   }, [chatSubject]);
 
   useEffect(() => {
@@ -373,7 +373,7 @@ export function StudyStudio({
         conversationId: !temporary && conversationId ? conversationId : null,
         topic: cleanTopic,
         title: buildStudioTitle("video", cleanTopic),
-        subject,
+        subject: subject || null,
         documentIds: selectedDocuments,
         quality,
         voice: voice || null,
@@ -447,7 +447,7 @@ export function StudyStudio({
           const answer = await generateWithTutor({
             question,
             documentIds: selectedDocuments,
-            subject: withDocuments ? undefined : subject,
+            subject: withDocuments || !subject ? undefined : subject,
             onJob: (jobId) => setRunningTutor((current) => current && { ...current, jobId }),
             onPartial: (content) => setRunningTutor((current) => {
               if (!current) return current;
@@ -493,7 +493,7 @@ export function StudyStudio({
           kind: "flashcards",
           title: buildStudioTitle("flashcards", cleanTopic),
           topic: cleanTopic,
-          subject,
+          subject: subject || null,
           payload: {
             cards: collected.slice(0, target).map((card) => ({
               id: crypto.randomUUID(),
@@ -513,7 +513,7 @@ export function StudyStudio({
         const answer = await generateWithTutor({
           question,
           documentIds: selectedDocuments,
-          subject: withDocuments ? undefined : subject,
+          subject: withDocuments || !subject ? undefined : subject,
           onJob: (jobId) => setRunningTutor((current) => current && { ...current, jobId }),
           onPartial: (content) => setRunningTutor((current) => current && {
             ...current,
@@ -534,7 +534,7 @@ export function StudyStudio({
           kind: "quiz",
           title: buildStudioTitle("quiz", cleanTopic),
           topic: cleanTopic,
-          subject,
+          subject: subject || null,
           payload: { items: parsed, lastScore: null },
           sourceCount: selectedDocuments.length,
           key: crypto.randomUUID(),
@@ -744,8 +744,9 @@ export function StudyStudio({
                 <select
                   value={subject}
                   disabled={submittingVideo || Boolean(runningTutor)}
-                  onChange={(event) => setSubject(event.target.value as Subject)}
+                  onChange={(event) => setSubject(event.target.value as Subject | "")}
                 >
+                  <option value="">Tất cả môn học</option>
                   {Object.entries(subjects).map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
                   ))}

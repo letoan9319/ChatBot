@@ -82,10 +82,28 @@ describe("StudyStudio", () => {
 
     expect(html).toContain("Tạo Video giải thích");
     expect(html).toContain("Ý nghĩa hình học của đạo hàm");
+    expect(html).toContain("Tất cả môn học");
     expect(html).toContain("720p (Cân bằng)");
     expect(html).toContain("1080p (Cao)");
     expect(html).toContain("Trúc Ly");
     expect(html).toContain("Tạo video");
+
+    const allSubjectsHtml = renderToStaticMarkup(
+      <StudyStudio
+        conversationId="conv-1"
+        temporary={false}
+        selectedDocuments={[]}
+        chatSubject=""
+        defaultTopic="Tổng ôn"
+        workerOnline
+        quotaBlocked={false}
+        onQuotaChanged={noop}
+        onCollapse={noop}
+        initialItems={[]}
+        initialDrawer="video"
+      />,
+    );
+    expect(allSubjectsHtml).toMatch(/<option[^>]*selected=""[^>]*value=""[^>]*>Tất cả môn học<\/option>|<option[^>]*value=""[^>]*selected=""[^>]*>Tất cả môn học<\/option>/);
 
     const flashcardHtml = renderToStaticMarkup(
       <StudyStudio

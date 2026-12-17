@@ -16,7 +16,12 @@ export function cleanGenerated(text: string) {
 }
 
 const scopeText = (scope: string) => scope.trim().replace(/\s+/g, " ").slice(0, 200);
-const sourceHint = (withDocuments: boolean) => withDocuments ? "dựa trên tài liệu đã chọn" : "dựa trên giáo trình của môn";
+const sourceHint = (withDocuments: boolean, hasSubject: boolean) =>
+  withDocuments
+    ? "dựa trên tài liệu đã chọn"
+    : hasSubject
+      ? "dựa trên giáo trình của môn"
+      : "dựa trên tài liệu học tập và kiến thức chuẩn liên quan";
 
 /**
  * Card request. Phrased as a concept request so the worker explains rather than withholds answers
@@ -24,14 +29,15 @@ const sourceHint = (withDocuments: boolean) => withDocuments ? "dựa trên tài
  */
 export function cardPrompt(
   scope: string,
-  subject: Subject,
+  subject: Subject | "",
   count: number,
   withDocuments: boolean,
   excludeFronts: string[] = [],
 ) {
   const safeCount = Math.max(1, Math.min(50, Math.round(count)));
+  const subjectClause = subject ? `, môn ${subjects[subject]}` : "";
   const lines = [
-    `Soạn ${safeCount} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
+    `Soạn ${safeCount} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}"${subjectClause}, ${sourceHint(withDocuments, Boolean(subject))}.`,
     `Đánh số liên tiếp từ Thẻ 1 đến Thẻ ${safeCount}, đúng đủ ${safeCount} thẻ.`,
     "Mỗi thẻ kiểm tra đúng một ý độc lập: mặt trước là 1 câu hỏi ngắn gọn rõ ngữ cảnh, mặt sau là đáp án ngắn gọn chính xác trong 1–2 câu hoặc công thức hoàn chỉnh.",
     "Quy tắc công thức KaTeX: bọc công thức ngắn bằng $...$, công thức dài đặt dòng riêng trong $$...$$, cân bằng mọi dấu $ và ngoặc {}, không bọc công thức trong dấu `, không viết \\$ hay xuống dòng bên trong $...$, không đặt chữ tiếng Việt trong $...$.",
@@ -207,9 +213,10 @@ export function hasValidCardMath(text: string): boolean {
   return true;
 }
 
-export function quizPrompt(scope: string, subject: Subject, count: number, withDocuments: boolean) {
+export function quizPrompt(scope: string, subject: Subject | "", count: number, withDocuments: boolean) {
+  const subjectClause = subject ? `, môn ${subjects[subject]}` : "";
   return [
-    `Soạn ${count} câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về "${scopeText(scope)}", môn ${subjects[subject]}, ${sourceHint(withDocuments)}.`,
+    `Soạn ${count} câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về "${scopeText(scope)}"${subjectClause}, ${sourceHint(withDocuments, Boolean(subject))}.`,
     "Mỗi câu có 4 phương án, đúng một phương án đúng, các phương án sai phải hợp lý. Công thức viết bằng $...$.",
     "Chỉ viết các câu theo đúng mẫu, không thêm lời dẫn:",
     "Câu 1: <nội dung>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <chữ cái>\nGiải thích: <một câu>",

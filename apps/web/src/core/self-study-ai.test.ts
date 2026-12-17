@@ -33,6 +33,14 @@ describe("self-study generation prompts", () => {
     expect(maxPrompt).toMatch(conceptQuestion);
     expect(maxPrompt).not.toMatch(exerciseRequest);
     expect(maxPrompt).toContain("Không lặp lại các câu hỏi đã có:");
+
+    for (const prompt of [cardPrompt("Tổng hợp", "", 10, false), quizPrompt("Tổng hợp", "", 5, false)]) {
+      expect(prompt).not.toContain("undefined");
+      expect(prompt).not.toContain(", môn ");
+      expect(messageSchema.safeParse({ question: prompt, documentIds: [], key: crypto.randomUUID() }).success).toBe(true);
+      expect(prompt).toMatch(conceptQuestion);
+      expect(prompt).not.toMatch(exerciseRequest);
+    }
   });
 });
 
