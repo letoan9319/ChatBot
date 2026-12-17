@@ -138,7 +138,7 @@ export function DocumentRepository({ documents, selected, loading, error, online
                   {mode === "personal" && !doc.managed && doc.status !== "deleting" && <button className={styles.delete} disabled={actionId !== null} onClick={() => void act(doc, "delete")}>
                     {actionId === doc.id ? "Đang gửi…" : "Xóa"}<span className="sr-only"> {doc.name}</span></button>}
                 </>}>
-                <h3 title={doc.name}><Link href={href}>{doc.name}</Link></h3>
+                <h3 title={doc.name}><Link href={href} prefetch={false}>{doc.name}</Link></h3>
                 <p className={styles.metadata}>
                   <span>{subjectName(doc.subject)}</span><span>{fileSize(doc.size_bytes)}</span>
                   {doc.page_count && <span>{doc.page_count} trang</span>}

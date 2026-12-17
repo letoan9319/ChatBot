@@ -105,7 +105,7 @@ export function AuthForm({ initialMode }: { initialMode?: AuthMode }) {
         setNotice(outcome.notice);
       } else if (mode === "forgot") {
         const { error } = await db.auth.resetPasswordForEmail(trimmedEmail, {
-          redirectTo: `${origin}/auth/callback`,
+          redirectTo: `${origin}/auth/callback?type=recovery`,
         });
         if (error) throw error;
         setNotice(
@@ -249,6 +249,12 @@ export function AuthForm({ initialMode }: { initialMode?: AuthMode }) {
             <p className="notice">
               Liên kết xác thực không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu
               liên kết mới.
+            </p>
+          )}
+          {params.get("verified") === "1" && !dismissedUrlError && !notice && (
+            <p className="notice success" role="status">
+              Email của bạn đã được xác nhận. Hãy đăng nhập bằng email và mật khẩu
+              vừa tạo.
             </p>
           )}
           <div className="auth-links">

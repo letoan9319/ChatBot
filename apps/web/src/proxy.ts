@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { rootAuthRedirectPath } from "@/core/auth-flow";
+import { filterNonClearingCookies } from "@/core/session-cookies";
 
 export async function proxy(request: NextRequest) {
   const authRedirect = rootAuthRedirectPath(request.nextUrl);
@@ -20,9 +21,11 @@ export async function proxy(request: NextRequest) {
       cookies: {
         getAll: () => request.cookies.getAll(),
         setAll(items) {
-          for (const { name, value } of items) request.cookies.set(name, value);
+          const safeItems = filterNonClearingCookies(items);
+          if (!safeItems.length) return;
+          for (const { name, value } of safeItems) request.cookies.set(name, value);
           response = NextResponse.next({ request });
-          for (const { name, value, options } of items)
+          for (const { name, value, options } of safeItems)
             response.cookies.set(name, value, options);
         },
       },
@@ -35,7 +38,7 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Large-body API routes authenticate and enforce their own request size limits.
-    "/((?!api/(?:(?:groups|direct)/[^/]+/images|conversations/[^/]+/messages|course/manage|practice|cards)(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    // API routes authenticate directly via sessionClient() to avoid double refresh races.
+    "/((?!api(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

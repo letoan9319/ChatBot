@@ -137,7 +137,7 @@ export function StudyOverview({ username, documents, conversations, streak, stre
                 : unavailable ? <p className={styles.empty}>Chưa tải được tài liệu. Hãy thử tải lại trang.</p>
                   : visibleDocuments.length ? <ul className={styles.list}>{visibleDocuments.slice(0, 4).map((document) => (
                     <li key={document.id}>
-                      <Link className={styles.row} href={`/study/documents/${document.id}`}>
+                      <Link className={styles.row} href={`/study/documents/${document.id}`} prefetch={false}>
                         <span className={styles.documentName}>
                           <strong>{document.name}</strong>
                           <small>{subjectLabel(document.subject)}</small>

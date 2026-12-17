@@ -30,7 +30,7 @@ vi.mock("next/navigation", () => ({
 
 import { GET as callback } from "./callback/route";
 import { GET as confirm } from "./confirm/route";
-import { proxy } from "@/proxy";
+import { config as proxyConfig, proxy } from "@/proxy";
 import { AuthForm } from "@/components/auth-form";
 import {
   PASSWORD_MISMATCH_MESSAGE,
@@ -121,6 +121,38 @@ describe("verification and recovery destinations", () => {
       "https://learnstep.example/auth/callback?code=pkce-code",
     );
   });
+
+  it("directs cross-device PKCE signup callbacks to verified login notice while failing recovery cleanly", async () => {
+    mocks.exchange.mockResolvedValueOnce({
+      data: null,
+      error: { code: "pkce_code_verifier_not_found", message: "PKCE code verifier not found in storage." },
+    });
+    const signupRes = await callback(
+      new NextRequest("https://learnstep.example/auth/callback?code=pkce-code"),
+    );
+    expect(signupRes.headers.get("location")).toBe(
+      "https://learnstep.example/auth?verified=1",
+    );
+
+    mocks.exchange.mockResolvedValueOnce({
+      data: null,
+      error: { message: "invalid request: both auth code and code verifier should be non-empty" },
+    });
+    const recoveryRes = await callback(
+      new NextRequest("https://learnstep.example/auth/callback?code=pkce-code&type=recovery"),
+    );
+    expect(recoveryRes.headers.get("location")).toBe(
+      "https://learnstep.example/auth?error=verification",
+    );
+  });
+
+  it("excludes /api/* from proxy matcher while still covering app pages", () => {
+    const matcherRegex = new RegExp(`^${proxyConfig.matcher[0]}$`);
+    expect(matcherRegex.test("/api/status")).toBe(false);
+    expect(matcherRegex.test("/api/conversations/abc/messages")).toBe(false);
+    expect(matcherRegex.test("/")).toBe(true);
+    expect(matcherRegex.test("/study")).toBe(true);
+  });
 });
 
 describe("signup confirmation and password matching", () => {
@@ -175,5 +207,11 @@ describe("signup confirmation and password matching", () => {
     expect(resetHtml).toContain("Mật khẩu mới");
     expect(resetHtml).toContain("Xác nhận lại mật khẩu mới");
     expect(resetHtml).toContain('id="account-password-confirm"');
+
+    mocks.searchParams = new URLSearchParams("verified=1");
+    const verifiedHtml = renderToStaticMarkup(createElement(AuthForm));
+    expect(verifiedHtml).toContain(
+      "Email của bạn đã được xác nhận. Hãy đăng nhập bằng email và mật khẩu vừa tạo.",
+    );
   });
 });

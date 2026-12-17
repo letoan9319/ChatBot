@@ -7,9 +7,11 @@ import { isImageFileType, statuses, subjects } from "@/core/validation";
 import { Brand } from "./brand";
 import { ThemeToggle } from "./theme-provider";
 import { Markdown } from "./markdown";
+import { useSessionKeeper } from "./use-session-keeper";
 import styles from "./document-reader.module.css";
 
 export function DocumentReader({ id, chunk, conversation, page }: { id: string; chunk?: string; conversation?: string; page?: number }) {
+  useSessionKeeper();
   const [document, setDocument] = useState<DocumentDetail | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);

@@ -36,6 +36,7 @@ import { ChatDocumentMenu } from "./chat-document-menu";
 import { SelectField } from "./select-field";
 import { StudySettings } from "./study-settings";
 import { StudyGuideDialog, type StudyGuideMode } from "./study-guide-dialog";
+import { useSessionKeeper } from "./use-session-keeper";
 import type { GuideTopic } from "@/core/study-guide";
 import type { UserPermissions } from "@/core/roles";
 import type { AvatarId } from "@/core/pixel-packs";
@@ -212,6 +213,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
   initialWelcome?: boolean;
 }) {
   const router = useRouter();
+  useSessionKeeper();
   const [guide, setGuide] = useState<StudyGuideMode | null>(initialWelcome ? "welcome" : null);
   const guideReturnFocus = useRef<HTMLElement | null>(null);
   const [avatar, setAvatar] = useState(initialAvatar);
@@ -1544,6 +1546,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                                           key={att.id}
                                           className={styles.userAttachmentFile}
                                           href={`/study/documents/${att.id}${conversationId && !temporary ? `?conversation=${conversationId}` : ""}`}
+                                          prefetch={false}
                                         >
                                           <span className={styles.userAttachmentBadge}>{att.file_type.toUpperCase()}</span>
                                           <span>{att.name}</span>
@@ -1604,7 +1607,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                                     </button>
                                     <figcaption>
                                       {internalUrl ? (
-                                        <Link href={internalUrl}>[{item.label}] {item.title}</Link>
+                                        <Link href={internalUrl} prefetch={false}>[{item.label}] {item.title}</Link>
                                       ) : safeUrl ? (
                                         <a href={safeUrl} target="_blank" rel="noopener noreferrer">[{item.label}] {item.title}</a>
                                       ) : (
@@ -1668,6 +1671,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                                       chunk: item.chunk_id ?? "00000000-0000-0000-0000-000000000000",
                                       ...(conversationId && !temporary ? { conversation: conversationId } : {}),
                                     })}`}
+                                    prefetch={false}
                                   >
                                     <strong>[{item.label}]</strong> {item.document_name} · {location(item)}
                                   </Link>
@@ -2068,7 +2072,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
                   ))}
                 </div>
                 {internalUrl ? (
-                  <Link className={styles.pdfLink} href={internalUrl} onClick={closePreviewImage}>
+                  <Link className={styles.pdfLink} href={internalUrl} prefetch={false} onClick={closePreviewImage}>
                     Mở trang giáo trình
                   </Link>
                 ) : safeUrl ? (

@@ -44,6 +44,13 @@ export function rootAuthRedirectPath(url: URL): string | null {
   return null;
 }
 
+export function isPkceVerifierError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  const haystack = `${typeof candidate.code === "string" ? candidate.code : ""} ${typeof candidate.message === "string" ? candidate.message : ""}`.toLowerCase();
+  return haystack.includes("code verifier") || haystack.includes("code_verifier") || haystack.includes("pkce");
+}
+
 export function resolveSignupOutcome(
   data: {
     session: unknown | null;

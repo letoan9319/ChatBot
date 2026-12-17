@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { callbackDestination } from "@/core/auth-flow";
+import { callbackDestination, isPkceVerifierError } from "@/core/auth-flow";
 import { sessionClient } from "@/core/supabase-server";
 
 export async function GET(request: NextRequest) {
@@ -18,6 +18,13 @@ export async function GET(request: NextRequest) {
         redirectType,
       });
       return NextResponse.redirect(new URL(destination, request.url));
+    }
+    if (
+      isPkceVerifierError(error) &&
+      type !== "recovery" &&
+      next !== "/auth?mode=reset"
+    ) {
+      return NextResponse.redirect(new URL("/auth?verified=1", request.url));
     }
   }
   return NextResponse.redirect(
