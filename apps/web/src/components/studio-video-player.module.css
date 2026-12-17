@@ -1,0 +1,150 @@
+.playerShell {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #070b14;
+  outline: none;
+}
+
+.videoElement {
+  display: block;
+  width: 100%;
+  max-height: calc(var(--app-dvh) * 0.58);
+  background: #000;
+  cursor: pointer;
+}
+
+.controlsBar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  background: #0e1422;
+  border-top: 1px solid rgb(255 255 255 / 10%);
+  color: #f8fafc;
+}
+
+.progressTrack {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 18px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.trackRail {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 22%);
+  transition: height 120ms ease;
+}
+
+.progressTrack:hover .trackRail {
+  height: 7px;
+}
+
+.trackBuffered {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgb(255 255 255 / 35%);
+}
+
+.trackPlayed {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--primary);
+}
+
+.trackThumb {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.controlsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.leftControls,
+.rightControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctrlBtn,
+.ctrlTextBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  border-radius: 7px;
+  color: #f8fafc;
+  background: transparent;
+}
+
+.ctrlBtn {
+  width: 30px;
+  padding: 0;
+}
+
+.ctrlTextBtn {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctrlBtn:hover,
+.ctrlTextBtn:hover {
+  background: rgb(255 255 255 / 12%);
+}
+
+.ctrlBtn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.timeDisplay {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+}
+
+.volumeTrack {
+  display: flex;
+  align-items: center;
+  width: 64px;
+  height: 18px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.volumeRail {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 22%);
+}
+
+.volumeFill {
+  height: 100%;
+  background: #f8fafc;
+}

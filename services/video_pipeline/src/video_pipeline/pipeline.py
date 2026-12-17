@@ -7,11 +7,11 @@ from typing import Callable
 from uuid import uuid4
 
 from .composer import build_master_audio, mux_video_audio_subtitles, write_srt
-from .config import PipelineConfig
+from .config import PipelineConfig, VALID_VIDEO_THEMES
 from .llm import LLMError, OpenAICompatClient, merge_repaired_code
 from .models import PipelineResult, RenderedSegmentTiming, VideoScript
 from .renderer import RenderError, render_scene
-from .scene_builder import ValidationError, build_scene_source
+from .scene_builder import OUTRO_SEGMENT_ID, ValidationError, append_outro_segment, build_scene_source
 from .tts import synthesize_all_segments
 
 
@@ -34,6 +34,8 @@ def run_pipeline(
     question: str | None = None,
     script: VideoScript | None = None,
     quality: str | None = None,
+    theme: str | None = None,
+    include_outro: bool = True,
     voice: str | None = None,
     tts_provider: str | None = None,
     hardsub: bool = True,
@@ -48,6 +50,9 @@ def run_pipeline(
         raise ValueError("Either question or script must be provided.")
 
     resolved_quality = quality or config.default_quality
+    resolved_theme = (theme or config.default_theme or "dark").strip().lower()
+    if resolved_theme not in VALID_VIDEO_THEMES:
+        raise ValueError(f"Unsupported video theme {resolved_theme!r}; expected one of {VALID_VIDEO_THEMES}.")
     resolved_tts_provider = (tts_provider or config.tts_provider).strip().lower()
     if voice and ("Neural" in voice or voice.startswith(("vi-VN-", "en-US-"))):
         resolved_edge_voice = voice
@@ -97,6 +102,9 @@ def run_pipeline(
             _emit(progress, "[1/5] Using provided structured VideoScript...")
             current_script = script
 
+        if include_outro:
+            current_script = append_outro_segment(current_script)
+
         script_path = work_dir / "script.json"
         script_path.write_text(current_script.model_dump_json(indent=2), encoding="utf-8")
 
@@ -128,9 +136,9 @@ def run_pipeline(
 
         for attempt in range(1, retries + 2):
             attempts_used = attempt
-            _emit(progress, f"[3/5] Building and rendering Manim scene (attempt {attempt}/{retries + 1}, -{resolved_quality})...")
+            _emit(progress, f"[3/5] Building and rendering Manim scene (attempt {attempt}/{retries + 1}, -{resolved_quality}, theme={resolved_theme})...")
             try:
-                scene_source = build_scene_source(current_script)
+                scene_source = build_scene_source(current_script, theme=resolved_theme)
                 scene_path.write_text(scene_source, encoding="utf-8")
                 (attempts_dir / f"attempt_{attempt}_scene.py").write_text(scene_source, encoding="utf-8")
                 raw_video_path, actual_timeline = render_scene(scene_path, work_dir, quality=resolved_quality)
@@ -144,8 +152,19 @@ def run_pipeline(
                     ) from exc
 
                 _emit(progress, f"[3/5] Render attempt {attempt} failed; requesting LLM RITL repair...")
-                repaired = client.repair_script(current_script, str(exc))
-                current_script, needs_audio_refresh = merge_repaired_code(current_script, repaired)
+                repair_base = current_script
+                if include_outro:
+                    repair_base = current_script.model_copy(
+                        update={"segments": [seg for seg in current_script.segments if seg.id != OUTRO_SEGMENT_ID]}
+                    )
+                repaired = client.repair_script(repair_base, str(exc))
+                if include_outro:
+                    repaired = repaired.model_copy(
+                        update={"segments": [seg for seg in repaired.segments if seg.id != OUTRO_SEGMENT_ID]}
+                    )
+                current_script, needs_audio_refresh = merge_repaired_code(repair_base, repaired)
+                if include_outro:
+                    current_script = append_outro_segment(current_script)
                 script_path.write_text(current_script.model_dump_json(indent=2), encoding="utf-8")
                 (attempts_dir / f"attempt_{attempt}_repaired.json").write_text(
                     current_script.model_dump_json(indent=2),
@@ -197,6 +216,7 @@ def run_pipeline(
             run_dir=work_dir,
             hardsub=hardsub,
             encoder=config.video_encoder,
+            theme=resolved_theme,
             progress=progress,
         )
         _emit(progress, f"[timing] stage=ffmpeg seconds={time.monotonic() - t_ffmpeg:.2f}")

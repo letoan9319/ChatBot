@@ -974,6 +974,30 @@ describe("API authorization and asynchronous boundaries", () => {
       p_quality: "m",
       p_voice: null,
       p_key: id,
+      p_theme: "dark",
+    });
+
+    mocks.rpc.mockResolvedValueOnce({ data: item, error: null });
+    const lightVideoRes = await POST(
+      request("studio/video", {
+        conversationId: id,
+        topic: "Ý nghĩa gradient",
+        quality: "l",
+        theme: "light",
+        key: id,
+      }),
+    );
+    expect(lightVideoRes.status).toBe(202);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("app_enqueue_studio_video", {
+      p_conversation: id,
+      p_title: "Ý nghĩa gradient",
+      p_topic: "Ý nghĩa gradient",
+      p_subject: null,
+      p_document_ids: [],
+      p_quality: "l",
+      p_voice: null,
+      p_key: id,
+      p_theme: "light",
     });
 
     mocks.rpc
@@ -1229,6 +1253,34 @@ describe("API authorization and asynchronous boundaries", () => {
       expect(mocks.rpc).toHaveBeenLastCalledWith("app_get_chat_message_image", {
         p_conversation: id,
         p_message: userMsgId,
+      });
+
+      // Structured flashcard prompt uses direct serverless fast-path even when DEPLOY_API_KEY is set without probing worker heartbeat.
+      mocks.rpc
+        .mockResolvedValueOnce({ data: { id: jobId, already_exists: false, user_message_id: userMsgId }, error: null })
+        .mockResolvedValueOnce({ data: { history: [], chunks: [] }, error: null })
+        .mockResolvedValueOnce({ data: { id: jobId, status: "completed" }, error: null });
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: "Thẻ 1:\nHỏi: Đạo hàm?\nĐáp: Tốc độ biến thiên." }, finish_reason: "stop" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ) as typeof fetch;
+      const structuredRes = await POST(
+        request(`conversations/${id}/messages`, {
+          question: "Soạn 10 thẻ ghi nhớ về chủ đề Đạo hàm, mức độ Trung bình.\nHỏi: ...\nĐáp: ...",
+          documentIds: [],
+          key: id,
+        }),
+      );
+      expect(structuredRes.status).toBe(202);
+      expect(await structuredRes.json()).toEqual({ id: jobId, status: "completed" });
+      expect(mocks.rpc).toHaveBeenCalledWith("app_complete_direct_chat", {
+        p_job: jobId,
+        p_content: "Thẻ 1:\nHỏi: Đạo hàm?\nĐáp: Tốc độ biến thiên.",
+        p_status: "completed",
+        p_error: null,
+        p_sources: [],
       });
     } finally {
       globalThis.fetch = originalFetch;

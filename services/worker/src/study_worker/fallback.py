@@ -238,6 +238,7 @@ class DeployFallbackModels:
         on_reset=None,
         research=False,
         structured=False,
+        structured_difficulty="medium",
         on_thinking=None,
         on_thinking_token=None,
         question_images=(),
@@ -269,7 +270,13 @@ class DeployFallbackModels:
         buffered = []
         saw_content = False
         if structured:
-            selected_effort = "none" if self.settings.deploy_reasoning_effort == "none" else "low"
+            diff = (structured_difficulty or "medium").strip().lower()
+            if diff == "easy" or self.settings.deploy_reasoning_effort == "none":
+                selected_effort = "none"
+            elif diff == "hard":
+                selected_effort = "medium"
+            else:
+                selected_effort = "low"
             selected_max_tokens = DEPLOY_STRUCTURED_OUTPUT_TOKENS
         else:
             selected_effort = self.settings.deploy_reasoning_effort

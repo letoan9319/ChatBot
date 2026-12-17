@@ -257,7 +257,7 @@ export function parseDraft(answer: string): { body: string; quiz: QuizItem[] } {
 }
 
 /** Read "Câu N:" multiple-choice blocks (options A–E, "Đáp án:", "Giải thích:"); drops invalid ones. */
-export function parseQuizBlocks(text: string, limit = 10): QuizItem[] {
+export function parseQuizBlocks(text: string, limit = 20): QuizItem[] {
   const quiz: QuizItem[] = [];
   const blocks = text.split(/^\s*\**\s*Câu\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
   for (const block of blocks) {

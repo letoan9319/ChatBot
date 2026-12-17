@@ -4,17 +4,21 @@ import ast
 import json
 import textwrap
 
-from .models import VideoScript
+from .models import SegmentSpec, VideoScript
 from .prompts import (
-    BG_COLOR,
-    COLOR_ACCENT,
-    COLOR_AUX,
-    COLOR_BODY,
-    COLOR_PRIMARY,
-    COLOR_RESULT,
-    COLOR_TITLE,
     DEFAULT_FONT,
+    get_theme_palette,
 )
+
+OUTRO_SEGMENT_ID = "seg_outro"
+OUTRO_NARRATION = "Cảm ơn bạn đã theo dõi bài giảng của LearnStep. Chúc bạn học tập thật hiệu quả!"
+OUTRO_CODE = """if self.mobjects:
+    self.play(*[FadeOut(m) for m in list(self.mobjects)], run_time=0.5)
+thanks = Text("Cảm ơn bạn đã theo dõi!", font_size=40, color=COLOR_TITLE).move_to(UP * 0.65)
+accent = Line(LEFT * 2.8, RIGHT * 2.8, color=COLOR_PRIMARY, stroke_width=4).next_to(thanks, DOWN, buff=0.35)
+tagline = Text("LearnStep - Chúc bạn học tập thật hiệu quả", font_size=24, color=COLOR_BODY).next_to(accent, DOWN, buff=0.35)
+self.play(FadeIn(thanks, shift=UP * 0.15), Create(accent), run_time=0.9)
+self.play(FadeIn(tagline, shift=UP * 0.12), run_time=0.7)"""
 
 UNICODE_TEXT_MAP = {
     "\u2080": "0",
@@ -156,13 +160,30 @@ def validate_script(script: VideoScript) -> None:
         raise ValidationError("\n".join(all_issues))
 
 
+def append_outro_segment(script: VideoScript) -> VideoScript:
+    """Append a standardized LearnStep thank-you outro segment if not already present."""
+    if any(seg.id == OUTRO_SEGMENT_ID for seg in script.segments):
+        return script
+    return script.model_copy(
+        update={
+            "segments": [
+                *script.segments,
+                SegmentSpec(id=OUTRO_SEGMENT_ID, narration=OUTRO_NARRATION, code=OUTRO_CODE),
+            ]
+        }
+    )
+
+
 def build_scene_source(
     script: VideoScript,
     timings_filename: str = "timings.json",
     actual_timeline_filename: str = "actual_timeline.json",
+    *,
+    theme: str = "dark",
 ) -> str:
     """Assemble the complete Manim Scene Python source for all validated segments."""
     validate_script(script)
+    palette = get_theme_palette(theme)
 
     call_lines: list[str] = []
     method_blocks: list[str] = []
@@ -185,13 +206,13 @@ import numpy as np
 from manim import *
 
 DEFAULT_FONT = {json.dumps(DEFAULT_FONT)}
-BG_COLOR = {json.dumps(BG_COLOR)}
-COLOR_TITLE = {json.dumps(COLOR_TITLE)}
-COLOR_BODY = {json.dumps(COLOR_BODY)}
-COLOR_PRIMARY = {json.dumps(COLOR_PRIMARY)}
-COLOR_ACCENT = {json.dumps(COLOR_ACCENT)}
-COLOR_RESULT = {json.dumps(COLOR_RESULT)}
-COLOR_AUX = {json.dumps(COLOR_AUX)}
+BG_COLOR = {json.dumps(palette["BG_COLOR"])}
+COLOR_TITLE = {json.dumps(palette["COLOR_TITLE"])}
+COLOR_BODY = {json.dumps(palette["COLOR_BODY"])}
+COLOR_PRIMARY = {json.dumps(palette["COLOR_PRIMARY"])}
+COLOR_ACCENT = {json.dumps(palette["COLOR_ACCENT"])}
+COLOR_RESULT = {json.dumps(palette["COLOR_RESULT"])}
+COLOR_AUX = {json.dumps(palette["COLOR_AUX"])}
 TIMINGS_FILENAME = {json.dumps(timings_filename)}
 ACTUAL_TIMELINE_FILENAME = {json.dumps(actual_timeline_filename)}
 

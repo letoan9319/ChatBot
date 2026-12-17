@@ -83,3 +83,40 @@ def test_build_scene_source_raises_on_unsafe_segment() -> None:
     )
     with pytest.raises(ValidationError):
         build_scene_source(script)
+
+
+def test_append_outro_segment_is_idempotent_and_valid() -> None:
+    from video_pipeline.scene_builder import (
+        OUTRO_CODE,
+        OUTRO_NARRATION,
+        OUTRO_SEGMENT_ID,
+        append_outro_segment,
+        validate_segment_code,
+    )
+    from video_pipeline.models import SegmentSpec, VideoScript
+
+    validate_segment_code(OUTRO_SEGMENT_ID, OUTRO_CODE)
+    base = VideoScript(
+        title="Demo",
+        segments=[SegmentSpec(id="seg_1", narration="Nội dung", code="self.play(Create(Circle()))")],
+    )
+    with_outro = append_outro_segment(base)
+    assert [seg.id for seg in with_outro.segments] == ["seg_1", OUTRO_SEGMENT_ID]
+    assert with_outro.segments[-1].narration == OUTRO_NARRATION
+
+    twice = append_outro_segment(with_outro)
+    assert [seg.id for seg in twice.segments] == ["seg_1", OUTRO_SEGMENT_ID]
+
+
+def test_build_scene_source_supports_light_theme() -> None:
+    from video_pipeline.scene_builder import build_scene_source
+    from video_pipeline.models import SegmentSpec, VideoScript
+
+    script = VideoScript(
+        title="Light Theme",
+        segments=[SegmentSpec(id="seg_1", narration="Nội dung", code="self.play(Create(Circle()))")],
+    )
+    source = build_scene_source(script, theme="light")
+    assert 'BG_COLOR = "#F8FAFC"' in source
+    assert 'COLOR_TITLE = "#0F172A"' in source
+    assert "self.camera.background_color = BG_COLOR" in source

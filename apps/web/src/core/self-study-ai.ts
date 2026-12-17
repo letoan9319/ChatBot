@@ -15,6 +15,20 @@ export function cleanGenerated(text: string) {
   return lines.join("\n").trim();
 }
 
+export const STUDY_DIFFICULTIES = ["easy", "medium", "hard"] as const;
+export type StudyDifficulty = (typeof STUDY_DIFFICULTIES)[number];
+export const studyDifficultyLabels: Record<StudyDifficulty, string> = {
+  easy: "Dễ",
+  medium: "Trung bình",
+  hard: "Khó",
+};
+
+const DIFFICULTY_GUIDANCE: Record<StudyDifficulty, string> = {
+  easy: "Ưu tiên nhận biết định nghĩa, ký hiệu, công thức nền tảng và ý chính cơ bản.",
+  medium: "Tập trung hiểu bản chất, điều kiện áp dụng, phân biệt khái niệm và ví dụ minh họa ngắn.",
+  hard: "Tập trung phân tích sâu bản chất, điều kiện biên, lỗi sai thường gặp, so sánh nâng cao và liên hệ tổng hợp.",
+};
+
 const scopeText = (scope: string) => scope.trim().replace(/\s+/g, " ").slice(0, 200);
 const sourceHint = (withDocuments: boolean, hasSubject: boolean) =>
   withDocuments
@@ -33,14 +47,17 @@ export function cardPrompt(
   count: number,
   withDocuments: boolean,
   excludeFronts: string[] = [],
+  difficulty: StudyDifficulty = "medium",
 ) {
   const safeCount = Math.max(1, Math.min(50, Math.round(count)));
   const subjectClause = subject ? `, môn ${subjects[subject]}` : "";
+  const diffLabel = studyDifficultyLabels[difficulty];
   const lines = [
     `Soạn ${safeCount} thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về "${scopeText(scope)}"${subjectClause}, ${sourceHint(withDocuments, Boolean(subject))}.`,
-    `Đánh số liên tiếp từ Thẻ 1 đến Thẻ ${safeCount}, đúng đủ ${safeCount} thẻ.`,
-    "Mỗi thẻ kiểm tra đúng một ý độc lập: mặt trước là 1 câu hỏi ngắn gọn rõ ngữ cảnh, mặt sau là đáp án ngắn gọn chính xác trong 1–2 câu hoặc công thức hoàn chỉnh.",
-    "Quy tắc công thức KaTeX: bọc công thức ngắn bằng $...$, công thức dài đặt dòng riêng trong $$...$$, cân bằng mọi dấu $ và ngoặc {}, không bọc công thức trong dấu `, không viết \\$ hay xuống dòng bên trong $...$, không đặt chữ tiếng Việt trong $...$.",
+    `Mức độ: ${diffLabel}. ${DIFFICULTY_GUIDANCE[difficulty]}`,
+    `Sinh trọn bộ đúng đủ ${safeCount} thẻ liên tiếp trong một lượt trả lời, đánh số từ Thẻ 1 đến Thẻ ${safeCount}.`,
+    "Mỗi thẻ kiểm tra đúng một ý độc lập: mặt trước ngắn gọn rõ ngữ cảnh, mặt sau chính xác trong 1–2 câu hoặc công thức hoàn chỉnh.",
+    "Quy tắc KaTeX: bọc công thức bằng $...$ hoặc $$...$$ cân bằng, không bọc bằng dấu `, không dùng \\$.",
     "Chỉ viết các thẻ theo đúng mẫu, không thêm lời dẫn:",
     "Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>",
   ];
@@ -213,11 +230,20 @@ export function hasValidCardMath(text: string): boolean {
   return true;
 }
 
-export function quizPrompt(scope: string, subject: Subject | "", count: number, withDocuments: boolean) {
+export function quizPrompt(
+  scope: string,
+  subject: Subject | "",
+  count: number,
+  withDocuments: boolean,
+  difficulty: StudyDifficulty = "medium",
+) {
+  const safeCount = Math.max(1, Math.min(20, Math.round(count)));
   const subjectClause = subject ? `, môn ${subjects[subject]}` : "";
+  const diffLabel = studyDifficultyLabels[difficulty];
   return [
-    `Soạn ${count} câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về "${scopeText(scope)}"${subjectClause}, ${sourceHint(withDocuments, Boolean(subject))}.`,
-    "Mỗi câu có 4 phương án, đúng một phương án đúng, các phương án sai phải hợp lý. Công thức viết bằng $...$.",
+    `Soạn ${safeCount} câu trắc nghiệm tự kiểm tra mức hiểu khái niệm, định nghĩa và công thức về "${scopeText(scope)}"${subjectClause}, ${sourceHint(withDocuments, Boolean(subject))}.`,
+    `Mức độ: ${diffLabel}. ${DIFFICULTY_GUIDANCE[difficulty]}`,
+    `Sinh trọn bộ đúng đủ ${safeCount} câu trong một lượt trả lời, mỗi câu có 4 phương án A-D, đúng một phương án đúng, các phương án nhiễu hợp lý. Công thức viết bằng $...$ cân bằng.`,
     "Chỉ viết các câu theo đúng mẫu, không thêm lời dẫn:",
     "Câu 1: <nội dung>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <chữ cái>\nGiải thích: <một câu>",
   ].join("\n");
@@ -261,7 +287,7 @@ export function parseCards(answer: string, limit = 50): GeneratedCard[] {
   return cards;
 }
 
-export function parseQuiz(answer: string, limit = 10): QuizItem[] {
+export function parseQuiz(answer: string, limit = 20): QuizItem[] {
   return parseQuizBlocks(cleanGenerated(answer), limit);
 }
 

@@ -17,12 +17,12 @@ function isTransientPollError(error: unknown) {
   return error.status >= 500 || error.status === 429;
 }
 
-async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+async function call<T>(path: string, method = "GET", body?: unknown, timeoutMs = 20000): Promise<T> {
   const response = await fetch("/api/" + path, {
     method,
     headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
     body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new HttpError(response.status, data.error || "Không thể hoàn thành yêu cầu. Hãy thử lại.");
@@ -51,9 +51,14 @@ export async function generateWithTutor({ question, documentIds = [], subject, o
     if (isCancelled?.()) throw new GenerationCancelled("Đã dừng.");
     let job: { id: string; status?: string };
     try {
-      job = await call<{ id: string; status?: string }>(`conversations/${conversation}/messages`, "POST", {
-        question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
-      });
+      job = await call<{ id: string; status?: string }>(
+        `conversations/${conversation}/messages`,
+        "POST",
+        {
+          question, documentIds, key: crypto.randomUUID(), ...(subject ? { subject } : {}),
+        },
+        95000,
+      );
     } finally {
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("learnstep:quota-changed"));

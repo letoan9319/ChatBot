@@ -49,6 +49,7 @@ from .rag import (
     should_reason,
     should_stream_thinking,
     strict_document_query,
+    structured_study_difficulty,
     structured_study_topic,
     validate_citations,
 )
@@ -1451,6 +1452,7 @@ class Pipeline:
             options = {"research": True} if mode == "research" else {}
             if structured_study and getattr(self.models, "supports_structured_study", False):
                 options["structured"] = True
+                options["structured_difficulty"] = structured_study_difficulty(question)
             if (reason or live_thinking) and getattr(self.models, "supports_thinking_progress", False):
                 def on_thinking(elapsed):
                     flusher.push_thinking(elapsed, format_thinking_payload(thinking_text), force=True)
@@ -1713,6 +1715,7 @@ class Pipeline:
         topic = str(payload.get("topic") or "").strip()
         subject = payload.get("subject")
         quality = str(payload.get("quality") or getattr(self.settings, "video_pipeline_quality", "") or "m").strip().lower()
+        theme = str(payload.get("theme") or "dark").strip().lower()
         voice = str(payload.get("voice") or "").strip()
 
         if not item_id or not topic:
@@ -1759,6 +1762,8 @@ class Pipeline:
         ]
         if quality in ("l", "m", "h"):
             cmd.extend(["--quality", quality])
+        if theme in ("dark", "light"):
+            cmd.extend(["--theme", theme])
         if voice:
             cmd.extend(["--voice", voice])
 

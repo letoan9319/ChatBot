@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from typing import Callable
 
-from .config import VALID_VIDEO_ENCODERS
+from .config import VALID_VIDEO_ENCODERS, VALID_VIDEO_THEMES
 from .models import RenderedSegmentTiming, SegmentAudioTiming
 
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;,])\s+")
@@ -346,14 +346,19 @@ def build_hardsub_video_codec_args(use_nvenc: bool) -> list[str]:
     ]
 
 
-def build_subtitle_filter(srt_filename: str = "subtitles.srt") -> str:
+def build_subtitle_filter(srt_filename: str = "subtitles.srt", *, theme: str = "dark") -> str:
     """Return an FFmpeg subtitles filter using a relative filename safe on Windows."""
     if ":" in srt_filename or "\\" in srt_filename or "/" in srt_filename:
         raise ComposerError(f"Subtitle filter requires a plain relative filename, got {srt_filename!r}.")
-    style = (
-        "FontName=Segoe UI,FontSize=17,PrimaryColour=&H00FFFFFF,"
-        "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,MarginV=22"
-    )
+    normalized_theme = (theme or "dark").strip().lower()
+    if normalized_theme not in VALID_VIDEO_THEMES:
+        raise ComposerError(f"Unsupported video theme {theme!r}; expected one of {VALID_VIDEO_THEMES}.")
+    if normalized_theme == "light":
+        # Deep slate text with crisp off-white outline for high readability over light backgrounds.
+        colors = "PrimaryColour=&H002A170F,OutlineColour=&H00FCFAF8"
+    else:
+        colors = "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000"
+    style = f"FontName=Segoe UI,FontSize=17,{colors},BorderStyle=1,Outline=2,Shadow=0,MarginV=22"
     return f"subtitles={srt_filename}:force_style='{style}'"
 
 
@@ -366,6 +371,7 @@ def mux_video_audio_subtitles(
     hardsub: bool = True,
     *,
     encoder: str = "auto",
+    theme: str = "dark",
     progress: Callable[[str], None] | None = None,
 ) -> Path:
     """Mux raw video, synchronized master audio, and SRT subtitles into final MP4."""
@@ -379,7 +385,7 @@ def mux_video_audio_subtitles(
         shutil.copy2(srt_path, local_srt)
 
     if hardsub:
-        sub_filter = build_subtitle_filter(local_srt.name)
+        sub_filter = build_subtitle_filter(local_srt.name, theme=theme)
 
         def _build_hardsub_cmd(use_nvenc: bool) -> list[str]:
             return [

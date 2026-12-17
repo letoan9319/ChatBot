@@ -295,3 +295,56 @@ def test_video_job_releases_ollama_gpu_and_frees_semaphore_at_manim_stage(sandbo
     # Semaphore is available after pipeline.video finishes.
     assert sem.acquire(blocking=False) is True
     sem.release()
+
+
+def test_video_job_forwards_light_theme_flag(sandbox_dir: Path, monkeypatch):
+    vp_python = sandbox_dir / "vp_python.exe"
+    vp_python.write_text("stub", encoding="utf-8")
+
+    monkeypatch.setattr("study_worker.main.REPO_ROOT", sandbox_dir)
+    monkeypatch.setattr("study_worker.main.guard", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("study_worker.main.finish", lambda *_args, **_kwargs: None)
+
+    seen_cmd: list[str] = []
+
+    def fake_popen(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "final.mp4").write_bytes(b"mp4-binary-data")
+        (out_dir / "subtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nXin chào\n", encoding="utf-8")
+        (out_dir / "actual_timeline.json").write_text(
+            json.dumps({"segments": [{"id": "seg_outro", "end_time": 4.2}]}),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            stdout=iter(["[1/5] Generating Manim script...\n"]),
+            poll=lambda: 0,
+            wait=lambda timeout=None: 0,
+            returncode=0,
+        )
+
+    monkeypatch.setattr("study_worker.main.subprocess.Popen", fake_popen)
+
+    pipeline = Pipeline.__new__(Pipeline)
+    pipeline.settings = _base_settings(video_pipeline_python=str(vp_python))
+    pipeline.conn = _FakeConn()
+    pipeline.r2 = _FakeR2()
+    pipeline.heartbeat = SimpleNamespace(lost=threading.Event())
+
+    pipeline.video({
+        "id": "job-light",
+        "kind": "video",
+        "user_id": "user-1",
+        "attempts": 1,
+        "payload": {
+            "studio_item_id": "item-1",
+            "topic": "Ý nghĩa đạo hàm",
+            "subject": "calculus",
+            "quality": "l",
+            "theme": "light",
+        },
+    })
+
+    theme_idx = seen_cmd.index("--theme")
+    assert seen_cmd[theme_idx + 1] == "light"

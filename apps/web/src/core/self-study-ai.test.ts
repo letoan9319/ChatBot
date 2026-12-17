@@ -34,13 +34,20 @@ describe("self-study generation prompts", () => {
     expect(maxPrompt).not.toMatch(exerciseRequest);
     expect(maxPrompt).toContain("Không lặp lại các câu hỏi đã có:");
 
-    for (const prompt of [cardPrompt("Tổng hợp", "", 10, false), quizPrompt("Tổng hợp", "", 5, false)]) {
+    for (const prompt of [
+      cardPrompt("Tổng hợp", "", 10, false, [], "easy"),
+      cardPrompt("Tổng hợp", "", 30, false, [], "hard"),
+      quizPrompt("Tổng hợp", "", 15, false, "medium"),
+      quizPrompt("Tổng hợp", "", 20, true, "hard"),
+    ]) {
       expect(prompt).not.toContain("undefined");
       expect(prompt).not.toContain(", môn ");
       expect(messageSchema.safeParse({ question: prompt, documentIds: [], key: crypto.randomUUID() }).success).toBe(true);
       expect(prompt).toMatch(conceptQuestion);
       expect(prompt).not.toMatch(exerciseRequest);
     }
+    expect(cardPrompt("Mạng nơ-ron", "", 25, false, [], "easy")).toContain("Mức độ: Dễ.");
+    expect(quizPrompt("Mạng nơ-ron", "", 20, false, "hard")).toContain("Mức độ: Khó.");
   });
 });
 
@@ -106,9 +113,14 @@ describe("parsing generated content", () => {
     expect(parseCards("Không có thẻ nào")).toEqual([]);
   });
 
-  it("reads quiz questions without needing a heading", () => {
+  it("reads quiz questions without needing a heading and supports up to 20 items", () => {
     const quiz = parseQuiz("Câu 1: $2 + 2$?\nA. 3\nB. 4\nĐáp án: B\nGiải thích: Cộng [S2].\nCâu 2: Hỏng\nA. x");
     expect(quiz).toEqual([{ question: "$2 + 2$?", options: ["3", "4"], correct: 1, explanation: "Cộng." }]);
+
+    const twenty = Array.from({ length: 20 }, (_, i) =>
+      `Câu ${i + 1}: Khái niệm ${i + 1}?\nA. Đúng\nB. Sai A\nC. Sai B\nD. Sai C\nĐáp án: A\nGiải thích: Giải thích ${i + 1}.`,
+    ).join("\n");
+    expect(parseQuiz(twenty)).toHaveLength(20);
   });
 });
 

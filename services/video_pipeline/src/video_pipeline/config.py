@@ -12,6 +12,7 @@ VALID_QUALITIES = ("l", "m", "h")
 VALID_TTS_PROVIDERS = ("auto", "vieneu", "edge", "gtts")
 VALID_VIENEU_DEVICES = ("cuda", "cpu")
 VALID_VIDEO_ENCODERS = ("auto", "nvenc", "cpu")
+VALID_VIDEO_THEMES = ("dark", "light")
 VALID_REASONING_EFFORTS = ("", "none", "low", "medium", "high", "max")
 
 
@@ -33,6 +34,7 @@ class PipelineConfig:
     vieneu_top_p: float = 0.9
     vieneu_repetition_penalty: float = 1.2
     video_encoder: str = "auto"
+    default_theme: str = "dark"
     tts_voice: str = "vi-VN-HoaiMyNeural"
     tts_rate: str = "+0%"
     tts_delay_sec: float = 0.6
@@ -98,6 +100,10 @@ def load_config(env_path: Path | None = None) -> PipelineConfig:
     if video_encoder not in VALID_VIDEO_ENCODERS:
         raise ValueError(f"VIDEO_ENCODER must be one of {VALID_VIDEO_ENCODERS}, got {video_encoder!r}.")
 
+    default_theme = os.environ.get("VIDEO_DEFAULT_THEME", "dark").strip().lower() or "dark"
+    if default_theme not in VALID_VIDEO_THEMES:
+        raise ValueError(f"VIDEO_DEFAULT_THEME must be one of {VALID_VIDEO_THEMES}, got {default_theme!r}.")
+
     output_raw = os.environ.get("VIDEO_OUTPUT_ROOT", "").strip()
     output_root = Path(output_raw).expanduser() if output_raw else (REPO_ROOT / "output" / "video_pipeline")
 
@@ -127,6 +133,7 @@ def load_config(env_path: Path | None = None) -> PipelineConfig:
         vieneu_top_p=vieneu_top_p,
         vieneu_repetition_penalty=vieneu_rep_pen,
         video_encoder=video_encoder,
+        default_theme=default_theme,
         tts_voice=os.environ.get("VIDEO_TTS_VOICE", "vi-VN-HoaiMyNeural").strip() or "vi-VN-HoaiMyNeural",
         tts_rate=os.environ.get("VIDEO_TTS_RATE", "+0%").strip() or "+0%",
         tts_delay_sec=max(0.0, _parse_float(os.environ.get("VIDEO_TTS_DELAY_SEC"), 0.6)),

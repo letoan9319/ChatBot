@@ -56,7 +56,7 @@ def _check_doctor() -> int:
 
     llm_status = "OK" if config.llm_configured else "WARN"
     key_note = "configured" if config.llm_api_key else "empty (required for non-local LLM endpoints)"
-    print(f"  [OK] quality:default={config.default_quality} encoder={config.video_encoder}")
+    print(f"  [OK] quality:default={config.default_quality} theme={config.default_theme} encoder={config.video_encoder}")
     print(
         f"  [OK] tts:provider={config.tts_provider} vieneu_device={config.vieneu_device} "
         f"vieneu_batch_size={config.vieneu_batch_size} "
@@ -104,6 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     demo_p = sub.add_parser("demo", help="Run the built-in Vietnamese Calculus demo without calling an LLM.")
     demo_p.add_argument("--quality", choices=("l", "m", "h"), default=None, help="Manim render quality.")
+    demo_p.add_argument("--theme", choices=("dark", "light"), default=None, help="Video background theme.")
     demo_p.add_argument("--voice", default=None, help="TTS voice name (VieNeu preset or edge-tts voice).")
     demo_p.add_argument("--tts-provider", choices=("auto", "vieneu", "edge", "gtts"), default=None, help="TTS provider mode.")
     demo_p.add_argument("--output-dir", type=Path, default=None, help="Explicit output directory for this run.")
@@ -113,6 +114,7 @@ def _build_parser() -> argparse.ArgumentParser:
     gen_p.add_argument("question", nargs="?", default=None, help="STEM question to explain.")
     gen_p.add_argument("--from-script", type=Path, default=None, help="Load an existing VideoScript JSON file.")
     gen_p.add_argument("--quality", choices=("l", "m", "h"), default=None, help="Manim render quality.")
+    gen_p.add_argument("--theme", choices=("dark", "light"), default=None, help="Video background theme.")
     gen_p.add_argument("--voice", default=None, help="TTS voice name (VieNeu preset or edge-tts voice).")
     gen_p.add_argument("--tts-provider", choices=("auto", "vieneu", "edge", "gtts"), default=None, help="TTS provider mode.")
     gen_p.add_argument("--output-dir", type=Path, default=None, help="Explicit output directory for this run.")
@@ -139,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             config,
             script=build_demo_script(),
             quality=args.quality,
+            theme=args.theme,
             voice=args.voice,
             tts_provider=args.tts_provider,
             hardsub=not args.softsub,
@@ -163,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
             question=args.question,
             script=loaded_script,
             quality=args.quality,
+            theme=args.theme,
             voice=args.voice,
             tts_provider=args.tts_provider,
             hardsub=not args.softsub,

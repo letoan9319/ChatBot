@@ -1010,13 +1010,30 @@ def test_pipeline_chat_uses_fast_path_for_structured_study_requests(monkeypatch)
 
 
 def test_natural_help_phrases_route_to_exercise_guidance():
-    from study_worker.rag import concept_request
+    from study_worker.rag import concept_request, is_out_of_academic_scope, structured_study_difficulty
 
     for q in ("Làm cho tôi câu này", "Giải giúp câu 4", "Tìm đạo hàm của hàm ẩn y(x)"):
         assert not concept_request(q)
         prompt, _ = build_prompt(q, [], [], lambda t: len(t.split()), mode="library")
         assert "Không tiết lộ giá trị cuối" in prompt[0]["content"]
         assert "Tuyệt đối không tính ra kết quả cuối" in prompt[-1]["content"]
+
+    all_subjects_cards = (
+        'Soạn 30 thẻ ghi nhớ để ôn khái niệm, định nghĩa, công thức và nguyên lý về '
+        '"Ôn tập cuối kỳ", dựa trên giáo trình chuẩn liên quan.\n'
+        'Mức độ: Khó.\n'
+        'Thẻ 1:\nHỏi: <câu hỏi>\nĐáp: <đáp án>'
+    )
+    assert is_structured_study_request(all_subjects_cards) is True
+    assert structured_study_topic(all_subjects_cards) == "Ôn tập cuối kỳ"
+    assert structured_study_difficulty(all_subjects_cards) == "hard"
+    assert structured_study_difficulty("Mức độ: Dễ.\nThẻ 1:\nHỏi: a\nĐáp: b") == "easy"
+    assert structured_study_difficulty("Mức độ: Trung bình.") == "medium"
+    assert structured_study_difficulty("Không ghi mức độ") == "medium"
+
+    assert is_out_of_academic_scope("Giải thích cơ chế Attention trong Transformer là gì?") is False
+    assert is_out_of_academic_scope("Thời tiết hôm nay bao nhiêu độ?") is True
+
 
 
 

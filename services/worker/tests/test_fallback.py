@@ -479,7 +479,16 @@ def test_deploy_structured_study_uses_low_reasoning_and_expanded_token_budget(mo
 
     assert "".join(value.generate([{"role": "user", "content": "cards"}], structured=True)) == "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
     assert seen[-1]["reasoning_effort"] == "low"
-    assert seen[-1]["max_output_tokens"] == 12288
+    assert seen[-1]["max_output_tokens"] == 16384
+
+    assert "".join(value.generate([{"role": "user", "content": "cards easy"}], structured=True, structured_difficulty="easy")) == "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
+    assert seen[-1]["reasoning_effort"] == "none"
+    assert seen[-1]["max_output_tokens"] == 16384
+
+    assert "".join(value.generate([{"role": "user", "content": "cards hard"}], structured=True, structured_difficulty="hard")) == "Thẻ 1:\nHỏi: a?\nĐáp: $b$"
+    assert seen[-1]["reasoning_effort"] == "medium"
+    assert seen[-1]["max_output_tokens"] == 16384
+
     assert value.last_generation_provider == "deploy"
     assert value._consecutive_failures == 0
 

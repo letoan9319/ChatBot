@@ -52,19 +52,22 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
     def fake_tts(script: VideoScript, run_dir: Path, *, voice: str, rate: str, gap_sec: float, **kwargs):
         nonlocal tts_calls
         tts_calls += 1
-        audio_path = run_dir / "audio" / "01_seg_1.mp3"
-        audio_path.parent.mkdir(parents=True, exist_ok=True)
-        audio_path.write_bytes(b"fake-mp3")
-        timings = [
-            SegmentAudioTiming(
-                id="seg_1",
-                narration=script.segments[0].narration,
-                subtitle=script.segments[0].display_subtitle(),
-                audio_path=str(audio_path),
-                audio_duration=2.5,
-                target_duration=2.85,
+        audio_dir = run_dir / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        timings = []
+        for idx, segment in enumerate(script.segments, start=1):
+            audio_path = audio_dir / f"{idx:02d}_{segment.id}.mp3"
+            audio_path.write_bytes(b"fake-mp3")
+            timings.append(
+                SegmentAudioTiming(
+                    id=segment.id,
+                    narration=segment.narration,
+                    subtitle=segment.display_subtitle(),
+                    audio_path=str(audio_path),
+                    audio_duration=2.5,
+                    target_duration=2.85,
+                )
             )
-        ]
         timings_path = run_dir / "timings.json"
         timings_path.write_text(
             json.dumps({"segments": [t.model_dump() for t in timings]}),
@@ -78,6 +81,8 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
         source = scene_path.read_text(encoding="utf-8")
         if "BadObject" in source:
             raise RenderError("NameError: name 'BadObject' is not defined")
+        assert 'BG_COLOR = "#F8FAFC"' in source
+        assert "self.camera.background_color = BG_COLOR" in source
         raw_mp4 = run_dir / "raw_video.mp4"
         raw_mp4.write_bytes(b"fake-mp4")
         timeline = [
@@ -88,7 +93,15 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
                 animation_duration=1.0,
                 wait_added=1.9,
                 target_duration=2.85,
-            )
+            ),
+            RenderedSegmentTiming(
+                id="seg_outro",
+                start_time=2.9,
+                end_time=5.8,
+                animation_duration=1.0,
+                wait_added=1.9,
+                target_duration=2.85,
+            ),
         ]
         (run_dir / "actual_timeline.json").write_text(
             json.dumps({"segments": [t.model_dump() for t in timeline]}),
@@ -112,6 +125,7 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
         assert srt_path.is_file()
         assert hardsub is True
         assert kwargs.get("encoder") == "auto"
+        assert kwargs.get("theme") == "light"
         output_path.write_bytes(b"fake-final-mp4")
         return output_path
 
@@ -127,6 +141,7 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
         config,
         question="Ve hinh tron",
         run_dir=run_dir,
+        theme="light",
         llm_client=fake_llm,
         progress=progress_lines.append,
     )
@@ -139,9 +154,13 @@ def test_run_pipeline_recovers_with_ritl_and_reuses_tts(tmp_path: Path, monkeypa
     assert render_calls == 2
     assert result.attempts == 2
     assert result.audio_timings[0].narration == "Đoạn một"
+    assert [t.id for t in result.audio_timings] == ["seg_1", "seg_outro"]
     assert (run_dir / "attempts" / "attempt_1_error.log").is_file()
     assert result.final_video_path.is_file()
-    assert "Đoạn một" in result.subtitle_path.read_text(encoding="utf-8")
+    subtitle_text = result.subtitle_path.read_text(encoding="utf-8")
+    assert "Đoạn một" in subtitle_text
+    assert "Cảm ơn bạn đã theo dõi bài giảng" in subtitle_text
+    assert "Chúc bạn học tập thật hiệu quả!" in subtitle_text
     assert any("[timing] stage=total" in line for line in progress_lines)
 
 
@@ -153,19 +172,22 @@ def test_run_pipeline_skips_review_when_disabled(tmp_path: Path, monkeypatch) ->
     fake_llm = FakeLLMClient(script, script)
 
     def fake_tts(script: VideoScript, run_dir: Path, **kwargs):
-        audio_path = run_dir / "audio" / "01_seg_1.wav"
-        audio_path.parent.mkdir(parents=True, exist_ok=True)
-        audio_path.write_bytes(b"wav")
-        timings = [
-            SegmentAudioTiming(
-                id="seg_1",
-                narration="Đoạn một",
-                subtitle="Đoạn một",
-                audio_path=str(audio_path),
-                audio_duration=2.0,
-                target_duration=2.35,
+        audio_dir = run_dir / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        timings = []
+        for idx, segment in enumerate(script.segments, start=1):
+            audio_path = audio_dir / f"{idx:02d}_{segment.id}.wav"
+            audio_path.write_bytes(b"wav")
+            timings.append(
+                SegmentAudioTiming(
+                    id=segment.id,
+                    narration=segment.narration,
+                    subtitle=segment.display_subtitle(),
+                    audio_path=str(audio_path),
+                    audio_duration=2.0,
+                    target_duration=2.35,
+                )
             )
-        ]
         timings_path = run_dir / "timings.json"
         timings_path.write_text(json.dumps({"segments": [t.model_dump() for t in timings]}), encoding="utf-8")
         return timings, timings_path
@@ -176,7 +198,10 @@ def test_run_pipeline_skips_review_when_disabled(tmp_path: Path, monkeypatch) ->
         tl = [
             RenderedSegmentTiming(
                 id="seg_1", start_time=0.0, end_time=2.35, animation_duration=1.0, wait_added=1.35, target_duration=2.35
-            )
+            ),
+            RenderedSegmentTiming(
+                id="seg_outro", start_time=2.35, end_time=4.7, animation_duration=1.0, wait_added=1.35, target_duration=2.35
+            ),
         ]
         (run_dir / "actual_timeline.json").write_text(
             json.dumps({"segments": [t.model_dump() for t in tl]}), encoding="utf-8"

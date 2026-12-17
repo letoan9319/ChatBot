@@ -8,19 +8,23 @@ import {
   parseQuiz,
   practiceScore,
   quizPrompt,
+  STUDY_DIFFICULTIES,
+  studyDifficultyLabels,
   type GeneratedCard,
   type PracticeItem,
+  type StudyDifficulty,
 } from "@/core/self-study-ai";
 import type { StudioItem, StudioItemKind } from "@/core/types";
 import { subjects, type Subject } from "@/core/validation";
 import { FlashcardBoard, type FlashcardItem } from "./flashcard-board";
 import { Markdown } from "./markdown";
+import { StudioVideoPlayer } from "./studio-video-player";
 import { GenerationCancelled, generateWithTutor, stopGeneration } from "./tutor-generation";
 import styles from "./study-studio.module.css";
 
 export const MAX_STUDIO_CARDS = 50;
 export const FLASHCARD_PRESETS = [10, 20, 30, 50] as const;
-const FLASHCARD_BATCH_SIZE = 15;
+const FLASHCARD_BATCH_SIZE = 50;
 const BURST_PACING_MS = 5500;
 
 function normalizeFrontKey(front: string): string {
@@ -47,6 +51,11 @@ const STUDIO_QUALITIES = [
   { value: "m", label: "720p (Cân bằng)" },
   { value: "h", label: "1080p (Cao)" },
   { value: "l", label: "480p (Nhanh)" },
+] as const;
+
+const STUDIO_THEMES = [
+  { value: "dark", label: "Nền tối" },
+  { value: "light", label: "Nền sáng" },
 ] as const;
 
 type StoredQuizScore = {
@@ -220,9 +229,11 @@ export function StudyStudio({
   const [topicTouched, setTopicTouched] = useState(false);
   const [subject, setSubject] = useState<Subject | "">(chatSubject);
   const [quality, setQuality] = useState<"l" | "m" | "h">("m");
+  const [videoTheme, setVideoTheme] = useState<"dark" | "light">("dark");
   const [voice, setVoice] = useState("");
   const [cardCountInput, setCardCountInput] = useState("10");
   const [quizCount, setQuizCount] = useState(5);
+  const [difficulty, setDifficulty] = useState<StudyDifficulty>("medium");
   const [drawerError, setDrawerError] = useState("");
   const [submittingVideo, setSubmittingVideo] = useState(false);
   const [runningTutor, setRunningTutor] = useState<{
@@ -376,6 +387,7 @@ export function StudyStudio({
         subject: subject || null,
         documentIds: selectedDocuments,
         quality,
+        theme: videoTheme,
         voice: voice || null,
         key: crypto.randomUUID(),
       });
@@ -420,8 +432,7 @@ export function StudyStudio({
       if (kind === "flashcards") {
         const collected: GeneratedCard[] = [];
         const seenFronts = new Set<string>();
-        const maxRounds = Math.min(6, Math.ceil(target / 10) + 2);
-        let emptyContinuationStreak = 0;
+        const maxRounds = 2;
 
         for (let round = 0; round < maxRounds && collected.length < target; round += 1) {
           if (round > 0) {
@@ -443,6 +454,7 @@ export function StudyStudio({
             batchGoal,
             withDocuments,
             collected.map((item) => item.front),
+            difficulty,
           );
           const answer = await generateWithTutor({
             question,
@@ -476,12 +488,7 @@ export function StudyStudio({
             if (collected.length >= target) break;
           }
 
-          if (addedThisRound === 0) {
-            emptyContinuationStreak += 1;
-            if (collected.length === 0 || emptyContinuationStreak >= 2) break;
-          } else {
-            emptyContinuationStreak = 0;
-          }
+          if (addedThisRound === 0 || collected.length === 0) break;
         }
 
         if (!collected.length) {
@@ -495,6 +502,7 @@ export function StudyStudio({
           topic: cleanTopic,
           subject: subject || null,
           payload: {
+            difficulty,
             cards: collected.slice(0, target).map((card) => ({
               id: crypto.randomUUID(),
               front: card.front,
@@ -509,7 +517,7 @@ export function StudyStudio({
         setActiveDrawer(null);
         openViewer(saved);
       } else {
-        const question = quizPrompt(cleanTopic, subject, target, withDocuments);
+        const question = quizPrompt(cleanTopic, subject, target, withDocuments, difficulty);
         const answer = await generateWithTutor({
           question,
           documentIds: selectedDocuments,
@@ -535,7 +543,7 @@ export function StudyStudio({
           title: buildStudioTitle("quiz", cleanTopic),
           topic: cleanTopic,
           subject: subject || null,
-          payload: { items: parsed, lastScore: null },
+          payload: { difficulty, items: parsed, lastScore: null },
           sourceCount: selectedDocuments.length,
           key: crypto.randomUUID(),
         });
@@ -813,7 +821,7 @@ export function StudyStudio({
                     disabled={Boolean(runningTutor)}
                     onChange={(event) => setQuizCount(Number(event.target.value))}
                   >
-                    {[5, 8, 10].map((num) => (
+                    {[5, 10, 15, 20].map((num) => (
                       <option key={num} value={num}>
                         {num} câu
                       </option>
@@ -823,19 +831,51 @@ export function StudyStudio({
               )}
             </div>
 
-            {activeDrawer === "video" && (
-              <label className={styles.field}>
-                Giọng đọc
-                <select
-                  value={voice}
-                  disabled={submittingVideo}
-                  onChange={(event) => setVoice(event.target.value)}
-                >
-                  {VIENEU_VOICES.map((item) => (
-                    <option key={item.value || "default"} value={item.value}>{item.label}</option>
+            {activeDrawer === "video" ? (
+              <div className={styles.fieldRow}>
+                <label className={styles.field}>
+                  Giao diện video
+                  <select
+                    value={videoTheme}
+                    disabled={submittingVideo}
+                    onChange={(event) => setVideoTheme(event.target.value as "dark" | "light")}
+                  >
+                    {STUDIO_THEMES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className={styles.field}>
+                  Giọng đọc
+                  <select
+                    value={voice}
+                    disabled={submittingVideo}
+                    onChange={(event) => setVoice(event.target.value)}
+                  >
+                    {VIENEU_VOICES.map((item) => (
+                      <option key={item.value || "default"} value={item.value}>{item.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div className={styles.field}>
+                <span>Mức độ</span>
+                <div className={styles.presetRow} role="group" aria-label="Mức độ nội dung">
+                  {STUDY_DIFFICULTIES.map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      className={styles.presetButton}
+                      aria-pressed={difficulty === level}
+                      disabled={Boolean(runningTutor)}
+                      onClick={() => setDifficulty(level)}
+                    >
+                      {studyDifficultyLabels[level]}
+                    </button>
                   ))}
-                </select>
-              </label>
+                </div>
+              </div>
             )}
 
             {activeDrawer === "video" && !effectiveLocalOnline && (
@@ -1066,12 +1106,10 @@ export function StudyStudio({
             <div className={styles.modalBody}>
               {viewerItem.kind === "video" && (
                 <div className={styles.videoFrame}>
-                  <video
-                    controls
-                    playsInline
-                    preload="metadata"
-                    className={styles.videoPlayer}
+                  <StudioVideoPlayer
                     src={`/api/studio/${viewerItem.id}/video`}
+                    title={viewerItem.title}
+                    initialDuration={viewerItem.duration_seconds}
                   />
                   <p className={styles.videoMeta}>
                     Chủ đề: {viewerItem.topic}

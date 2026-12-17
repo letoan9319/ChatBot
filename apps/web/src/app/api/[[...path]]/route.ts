@@ -18,6 +18,7 @@ import {
   callDeployDirect,
   DeployDirectError,
   isDirectDeployConfigured,
+  isStructuredStudyPrompt,
   validateImageAttachment,
   type DirectChatChunk,
   type DirectChatHistoryItem,
@@ -163,6 +164,7 @@ const studioVideoSchema = z.object({
   subject: subjectSchema.nullable().optional(),
   documentIds: z.array(uuid).max(5).refine((ids) => new Set(ids).size === ids.length).optional(),
   quality: z.enum(["l", "m", "h"]).optional(),
+  theme: z.enum(["dark", "light"]).optional(),
   voice: z.string().trim().max(64).nullable().optional(),
   key: uuid,
 }).strict();
@@ -1104,7 +1106,8 @@ async function handle(request: NextRequest) {
           }
           const retrievalMode = value.mode === "search" ? "search" : value.documentIds.length ? "documents" : "library";
           const directConfigured = isDirectDeployConfigured();
-          let useDirectServerless = Boolean(value.image);
+          let useDirectServerless =
+            Boolean(value.image) || (directConfigured && isStructuredStudyPrompt(value.question));
           if (!useDirectServerless && directConfigured) {
             const { data: localOnline, error: onlineError } = await db.rpc("app_worker_online");
             check(onlineError);
@@ -1233,6 +1236,7 @@ async function handle(request: NextRequest) {
           p_quality: value.quality ?? "m",
           p_voice: value.voice ?? null,
           p_key: value.key,
+          p_theme: value.theme ?? "dark",
         });
         if (error) {
           const limited = await rateLimitResponse(db, error);

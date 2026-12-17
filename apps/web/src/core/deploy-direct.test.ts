@@ -37,8 +37,12 @@ describe("deploy-direct helpers", () => {
     ).toThrowError(DeployDirectError);
   });
 
-  it("detects structured study prompts and scores matching chunks", () => {
+  it("detects structured study prompts and scores matching chunks", async () => {
+    const { cardPrompt, quizPrompt } = await import("./self-study-ai");
     expect(isStructuredStudyPrompt("Tạo 10 thẻ:\nThẻ 1\nMặt trước: A\nMặt sau: B")).toBe(true);
+    expect(isStructuredStudyPrompt(cardPrompt("Ôn tập cuối kỳ", "", 30, false, [], "hard"))).toBe(true);
+    expect(isStructuredStudyPrompt(quizPrompt("Đạo hàm và vi phân", "calculus", 15, false, "easy"))).toBe(true);
+    expect(isStructuredStudyPrompt("Giải giúp mình câu này: cho hàm số y = x^3 - 3x")).toBe(false);
     expect(isStructuredStudyPrompt("Giải thích tích phân từng phần")).toBe(false);
 
     const chunks = Array.from({ length: 10 }, (_, idx) => ({
@@ -116,26 +120,60 @@ describe("deploy-direct helpers", () => {
     expect(capturedBodies[0]?.reasoning_effort).toBe("medium");
   });
 
-  it("uses low reasoning and high token budget for structured study prompts", async () => {
+  it("scales reasoning effort by difficulty, keeps selected document chunks, and uses expanded token budget for structured study prompts", async () => {
     process.env.DEPLOY_API_KEY = "deploy-secret";
-    const capturedBodies: Array<{ reasoning_effort?: string; max_completion_tokens?: number }> = [];
+    const capturedBodies: Array<{
+      reasoning_effort?: string;
+      max_completion_tokens?: number;
+      messages?: Array<{ role: string; content: string }>;
+    }> = [];
     const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
       capturedBodies.push(JSON.parse(String(init?.body)));
       return new Response(
-        JSON.stringify({ choices: [{ message: { content: "Thẻ 1\nMặt trước: A\nMặt sau: B" }, finish_reason: "stop" }] }),
+        JSON.stringify({ choices: [{ message: { content: "Thẻ 1:\nHỏi: A\nĐáp: B" }, finish_reason: "stop" }] }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     });
 
+    const sampleChunks = [
+      {
+        id: "chunk-1",
+        document_id: "doc-1",
+        document_name: "AI_Notes.pdf",
+        content: "Cơ chế Self-Attention tính trọng số giữa các token bằng Q, K, V.",
+        page: 12,
+        section: "Transformer",
+        paragraph: 1,
+      },
+    ];
+
     await callDeployDirect({
-      question: "Tạo 5 thẻ:\nThẻ 1\nMặt trước: ...\nMặt sau: ...",
+      question: "Soạn 10 thẻ ghi nhớ về chủ đề Transformer.\nMức độ: Dễ.\nThẻ 1:\nHỏi: ...\nĐáp: ...",
+      history: [],
+      chunks: sampleChunks,
+      fetchImpl: mockFetch,
+    });
+    expect(capturedBodies[0]?.reasoning_effort).toBe("none");
+    expect(capturedBodies[0]?.max_completion_tokens).toBe(16384);
+    expect(capturedBodies[0]?.messages?.[1]?.content).toContain("AI_Notes.pdf");
+
+    await callDeployDirect({
+      question: "Soạn 10 thẻ ghi nhớ về chủ đề Transformer.\nMức độ: Trung bình.\nThẻ 1:\nHỏi: ...\nĐáp: ...",
       history: [],
       chunks: [],
       fetchImpl: mockFetch,
     });
+    expect(capturedBodies[1]?.reasoning_effort).toBe("low");
+    expect(capturedBodies[1]?.max_completion_tokens).toBe(16384);
 
-    expect(capturedBodies[0]?.reasoning_effort).toBe("low");
-    expect(capturedBodies[0]?.max_completion_tokens).toBe(DEPLOY_STRUCTURED_MAX_TOKENS);
+    await callDeployDirect({
+      question: "Soạn 15 câu trắc nghiệm về chủ đề Transformer.\nMức độ: Khó.\nCâu 1: ...",
+      history: [],
+      chunks: [],
+      fetchImpl: mockFetch,
+    });
+    expect(capturedBodies[2]?.reasoning_effort).toBe("medium");
+    expect(capturedBodies[2]?.max_completion_tokens).toBe(16384);
   });
 
   it("enforces non-spoiler guidance for exercise help requests and image problems while keeping concept prompts concise", async () => {

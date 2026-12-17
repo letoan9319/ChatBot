@@ -4,7 +4,7 @@ import { subjects, type Subject } from "./validation";
 export const DEPLOY_DEFAULT_URL = "https://api-cdn.deploy.com/api/v1/chat/completions";
 export const DEPLOY_DEFAULT_MODEL = "deepseek-ai/deepseek-v4.1-flash-1214";
 export const DEPLOY_STANDARD_MAX_TOKENS = 4096;
-export const DEPLOY_STRUCTURED_MAX_TOKENS = 12288;
+export const DEPLOY_STRUCTURED_MAX_TOKENS = 16384;
 export const MAX_DIRECT_IMAGE_BYTES = 3 * 1024 * 1024;
 export const MAX_DIRECT_IMAGE_BASE64_CHARS = 4_300_000;
 
@@ -53,10 +53,28 @@ export function isDirectDeployConfigured(): boolean {
 export function isStructuredStudyPrompt(question: string): boolean {
   const q = question.trim();
   if (!q) return false;
-  const flashcardPattern = /Thẻ\s*1\b/i.test(q) && /Mặt trước\s*:/i.test(q);
-  const quizPattern = /Câu\s*1\b/i.test(q) && /Đáp án đúng\s*:/i.test(q);
-  const batchPattern = /tạo\s+\d+\s+(?:thẻ ghi nhớ|câu hỏi trắc nghiệm)/i.test(q);
-  return flashcardPattern || quizPattern || batchPattern;
+  const flashcardHeader = /(?:soạn|tạo)\s+\d+\s+thẻ\s+ghi\s+nhớ/i.test(q);
+  const flashcardTemplate =
+    /Thẻ\s*1\b/i.test(q) && /(?:Hỏi|Mặt trước)\s*:/i.test(q) && /(?:Đáp|Mặt sau)\s*:/i.test(q);
+  const quizHeader = /(?:soạn|tạo)\s+\d+\s+câu(?:\s+hỏi)?\s+trắc\s+nghiệm/i.test(q);
+  const quizTemplate = /Câu\s*1\b/i.test(q) && /Đáp án(?:\s+đúng)?\s*:/i.test(q);
+  const batchPattern = /(?:soạn|tạo)\s+\d+\s+(?:thẻ ghi nhớ|câu(?:\s+hỏi)? trắc nghiệm)/i.test(q);
+  return (
+    (flashcardHeader && flashcardTemplate)
+    || (quizHeader && quizTemplate)
+    || flashcardTemplate
+    || quizTemplate
+    || batchPattern
+  );
+}
+
+export function detectStructuredDifficulty(question: string): "easy" | "medium" | "hard" {
+  const match = /Mức\s+độ\s*:\s*(Dễ|Trung\s+bình|Khó)(?=$|[^\p{L}\p{N}_])/iu.exec(question);
+  if (!match) return "medium";
+  const normalized = match[1].replace(/\s+/g, " ").trim().toLowerCase();
+  if (normalized === "dễ") return "easy";
+  if (normalized === "khó") return "hard";
+  return "medium";
 }
 
 export function validateImageAttachment(image: DirectChatImageInput): void {
@@ -161,15 +179,18 @@ function buildSystemPrompt({
   hasImage: boolean;
   conceptMode: boolean;
 }): string {
-  const subjectLabel = subject && subject in subjects ? subjects[subject] : "Giải tích, Đại số tuyến tính và Vật lý đại cương";
+  const subjectLabel =
+    subject && subject in subjects
+      ? subjects[subject]
+      : "các môn học và lĩnh vực học thuật (Toán, Vật lý, Khoa học máy tính, Trí tuệ nhân tạo, Kỹ thuật, Kinh tế và tài liệu học tập được cung cấp)";
   const parts = [
-    `Bạn là trợ giảng LearnStep bằng tiếng Việt hỗ trợ học sinh, sinh viên về ${subjectLabel}.`,
-    "Phạm vi hỗ trợ nghiêm ngặt: chỉ giải đáp câu hỏi phục vụ học tập thuộc Giải tích, Đại số tuyến tính, Vật lý đại cương, kiến thức Toán - Lý nền tảng liên quan hoặc nội dung trong tài liệu được cung cấp; nếu ngoài phạm vi, từ chối ngắn gọn trong 1–2 câu.",
+    `Bạn là trợ giảng LearnStep bằng tiếng Việt hỗ trợ học sinh, sinh viên học tập về ${subjectLabel}.`,
+    "Phạm vi hỗ trợ: tập trung giải đáp mọi câu hỏi phục vụ học tập, ôn luyện, giải thích khái niệm, hướng dẫn giải bài tập và phân tích tài liệu học tập; nếu câu hỏi rõ ràng không phục vụ học tập (thời tiết thực tế, tin tức giải trí, giá vàng hay chứng khoán, xổ số/cá cược, công thức nấu ăn, tư vấn tình cảm), hãy từ chối ngắn gọn trong 1–2 câu.",
     "Mọi công thức toán học, ký hiệu biến số hãy viết đúng chuẩn KaTeX bằng $...$ hoặc $$...$$ cân bằng; không bọc công thức bằng dấu `, không dùng \\$.",
   ];
   if (structured) {
     parts.push(
-      "Tuân thủ chính xác cấu trúc mẫu được yêu cầu trong câu hỏi (Thẻ/Mặt trước/Mặt sau hoặc Câu/A-D/Đáp án đúng/Giải thích), không thêm lời mở đầu hay kết thúc ngoài cấu trúc, đảm bảo mọi cặp dấu $ đóng mở đầy đủ.",
+      "Tuân thủ chính xác cấu trúc mẫu và mức độ được yêu cầu trong câu hỏi (Thẻ/Hỏi/Đáp hoặc Mặt trước/Mặt sau, hoặc Câu/A-D/Đáp án/Giải thích). Hãy sinh trọn bộ đầy đủ số lượng yêu cầu một cách súc tích ngay trong một lượt trả lời, không thêm lời mở đầu hay kết thúc ngoài cấu trúc, đảm bảo mọi cặp dấu $ đóng mở đầy đủ và tuyệt đối không chèn nhãn trích dẫn [Sn].",
     );
   } else if (conceptMode) {
     parts.push(
@@ -228,7 +249,7 @@ export async function callDeployDirect({
   }
 
   const structured = isStructuredStudyPrompt(question);
-  const chosenChunks = structured || chunks.length === 0 ? [] : selectRelevantChunks(question, chunks, 8);
+  const chosenChunks = chunks.length === 0 ? [] : selectRelevantChunks(question, chunks, 8);
   const labeledChunks = chosenChunks.map((chunk, idx) => ({
     label: `S${idx + 1}`,
     chunk,
@@ -287,7 +308,17 @@ export async function callDeployDirect({
   ];
 
   const baseEffort = normalizeEffort(process.env.DEPLOY_REASONING_EFFORT);
-  const selectedEffort = structured && baseEffort !== "none" ? "low" : baseEffort;
+  let selectedEffort: "none" | "low" | "medium" | "high" = baseEffort;
+  if (structured) {
+    const difficulty = detectStructuredDifficulty(question);
+    if (difficulty === "easy" || baseEffort === "none") {
+      selectedEffort = "none";
+    } else if (difficulty === "hard") {
+      selectedEffort = "medium";
+    } else {
+      selectedEffort = "low";
+    }
+  }
   const maxTokens = structured ? DEPLOY_STRUCTURED_MAX_TOKENS : DEPLOY_STANDARD_MAX_TOKENS;
   const chatUrl = process.env.DEPLOY_CHAT_URL?.trim() || DEPLOY_DEFAULT_URL;
   const model = process.env.DEPLOY_CHAT_MODEL?.trim() || DEPLOY_DEFAULT_MODEL;
@@ -307,7 +338,7 @@ export async function callDeployDirect({
         reasoning_effort: effort,
         temperature: 0.2,
       }),
-      signal: AbortSignal.timeout(75_000),
+      signal: AbortSignal.timeout(structured ? 85_000 : 75_000),
     });
 
   let response = await post(selectedEffort);

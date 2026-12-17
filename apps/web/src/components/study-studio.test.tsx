@@ -204,6 +204,10 @@ describe("StudyStudio", () => {
       />,
     );
     expect(videoHtml).toContain('src="/api/studio/vid-1/video"');
+    expect(videoHtml).toContain("Thanh tiến trình video");
+    expect(videoHtml).toContain("Tua lùi 5 giây");
+    expect(videoHtml).toContain("Tua tới 5 giây");
+    expect(videoHtml).toContain("1x");
     expect(videoHtml).toContain('href="/api/studio/vid-1/video?download=1"');
     expect(videoHtml).toContain("Tải MP4");
 
@@ -300,6 +304,9 @@ describe("StudyStudio", () => {
     expect(videoOfflineHtml).not.toContain("Manim + VieNeuTTS");
     const videoSubmitBtn = videoOfflineHtml.match(/<button[^>]*>Tạo video<\/button>/)?.[0] ?? "";
     expect(videoSubmitBtn).toContain("disabled");
+    expect(videoOfflineHtml).toContain("Giao diện video");
+    expect(videoOfflineHtml).toContain("Nền tối");
+    expect(videoOfflineHtml).toContain("Nền sáng");
 
     const flashcardsServerlessHtml = renderToStaticMarkup(
       <StudyStudio
@@ -318,6 +325,10 @@ describe("StudyStudio", () => {
       />,
     );
     expect(flashcardsServerlessHtml).not.toContain("Trợ giảng hiện chưa sẵn sàng.");
+    expect(flashcardsServerlessHtml).toContain("Mức độ");
+    expect(flashcardsServerlessHtml).toContain("Dễ");
+    expect(flashcardsServerlessHtml).toContain("Trung bình");
+    expect(flashcardsServerlessHtml).toContain("Khó");
     const flashSubmitBtn = flashcardsServerlessHtml.match(/<button[^>]*>Tạo thẻ ghi nhớ<\/button>/)?.[0] ?? "";
     expect(flashSubmitBtn).not.toContain("disabled");
   });

@@ -185,7 +185,15 @@ def test_split_subtitle_cues_balances_orphan_word() -> None:
 
 
 def test_build_subtitle_filter_rejects_drive_or_absolute_paths() -> None:
-    assert build_subtitle_filter("subtitles.srt").startswith("subtitles=subtitles.srt:")
+    dark_filter = build_subtitle_filter("subtitles.srt")
+    assert dark_filter.startswith("subtitles=subtitles.srt:")
+    assert "PrimaryColour=&H00FFFFFF" in dark_filter
+
+    light_filter = build_subtitle_filter("subtitles.srt", theme="light")
+    assert light_filter.startswith("subtitles=subtitles.srt:")
+    assert "PrimaryColour=&H002A170F" in light_filter
+    assert "OutlineColour=&H00FCFAF8" in light_filter
+
     with pytest.raises(ComposerError):
         build_subtitle_filter("C:\\tmp\\subtitles.srt")
 
