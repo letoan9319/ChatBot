@@ -214,6 +214,130 @@ function buildSystemPrompt({
   return parts.join(" ");
 }
 
+type ParsedDeployResponse = {
+  rawContent: string;
+  finishReason: unknown;
+  hasReasoning: boolean;
+  bodyLength: number;
+  upstreamError?: string;
+};
+
+/** Extract plain text from either string or OpenAI-compatible multi-part content arrays. */
+export function extractContentText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    if (typeof item === "string") {
+      parts.push(item);
+    } else if (item && typeof item === "object") {
+      const part = item as { type?: unknown; text?: unknown };
+      const kind = part.type;
+      if (typeof part.text === "string" && (kind === undefined || kind === "text" || kind === "output_text")) {
+        parts.push(part.text);
+      }
+    }
+  }
+  return parts.join("").trim();
+}
+
+function readUpstreamError(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const err = (payload as { error?: unknown }).error;
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err && typeof err === "object") {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg.trim();
+  }
+  return undefined;
+}
+
+/** Parse JSON or fallback SSE response from Deploy API without silently swallowing payload diagnostics. */
+async function parseDeployResponse(response: Response): Promise<ParsedDeployResponse> {
+  const rawText = await response.text().catch(() => "");
+  const bodyLength = rawText.length;
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+
+  if (contentType.includes("text/event-stream") || /^\s*data:/m.test(rawText)) {
+    const chunks: string[] = [];
+    let finishReason: unknown = null;
+    let hasReasoning = false;
+    let upstreamError: string | undefined;
+    for (const line of rawText.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr || dataStr === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(dataStr) as {
+          error?: unknown;
+          choices?: Array<{
+            delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
+            message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
+            finish_reason?: unknown;
+          }>;
+        };
+        upstreamError = upstreamError ?? readUpstreamError(parsed);
+        const choice = parsed.choices?.[0];
+        const piece = extractContentText(choice?.delta?.content ?? choice?.message?.content);
+        if (piece) chunks.push(piece);
+        if (choice?.delta?.reasoning_content || choice?.delta?.reasoning || choice?.message?.reasoning_content || choice?.message?.reasoning) {
+          hasReasoning = true;
+        }
+        if (choice?.finish_reason !== undefined && choice?.finish_reason !== null) {
+          finishReason = choice.finish_reason;
+        }
+      } catch {
+        // Ignore non-JSON SSE keep-alive lines.
+      }
+    }
+    return {
+      rawContent: chunks.join("").trim(),
+      finishReason,
+      hasReasoning,
+      bodyLength,
+      upstreamError,
+    };
+  }
+
+  type DeployJsonBody = {
+    error?: unknown;
+    choices?: Array<{
+      message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
+      finish_reason?: unknown;
+    }>;
+  };
+  let body: DeployJsonBody | null = null;
+  try {
+    body = JSON.parse(rawText) as DeployJsonBody;
+  } catch {
+    body = null;
+  }
+
+  const choice = body?.choices?.[0];
+  return {
+    rawContent: extractContentText(choice?.message?.content),
+    finishReason: choice?.finish_reason,
+    hasReasoning: Boolean(choice?.message?.reasoning_content || choice?.message?.reasoning),
+    bodyLength,
+    upstreamError: readUpstreamError(body),
+  };
+}
+
+function throwDeployHttpError(status: number): never {
+  if (status === 429) {
+    throw new DeployDirectError(
+      429,
+      "API Deploy tạm thời giới hạn lưu lượng (HTTP 429). Vui lòng thử lại sau ít giây.",
+      "RATE_LIMIT",
+    );
+  }
+  throw new DeployDirectError(
+    status >= 500 ? 502 : status,
+    `API Deploy chưa trả lời được yêu cầu (HTTP ${status}).`,
+  );
+}
+
 function normalizeEffort(raw: string | undefined): "none" | "low" | "medium" | "high" {
   const candidate = (raw ?? "medium").trim().toLowerCase();
   if (candidate === "none" || candidate === "low" || candidate === "medium" || candidate === "high") {
@@ -323,7 +447,7 @@ export async function callDeployDirect({
   const chatUrl = process.env.DEPLOY_CHAT_URL?.trim() || DEPLOY_DEFAULT_URL;
   const model = process.env.DEPLOY_CHAT_MODEL?.trim() || DEPLOY_DEFAULT_MODEL;
 
-  const post = (effort: string) =>
+  const post = (effort: string, tokenLimit: number, timeoutMs: number) =>
     fetchImpl(chatUrl, {
       method: "POST",
       headers: {
@@ -334,44 +458,59 @@ export async function callDeployDirect({
         model,
         messages,
         stream: false,
-        max_completion_tokens: maxTokens,
+        max_completion_tokens: tokenLimit,
         reasoning_effort: effort,
         temperature: 0.2,
       }),
-      signal: AbortSignal.timeout(structured ? 85_000 : 75_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
-  let response = await post(selectedEffort);
-  if (selectedEffort === "medium" && (response.status === 400 || response.status === 422)) {
-    response = await post("low");
+  const initialTimeoutMs =
+    structured && selectedEffort !== "none" ? 50_000 : structured ? 80_000 : 75_000;
+  let activeEffort = selectedEffort;
+  let activeMaxTokens = maxTokens;
+  let response = await post(activeEffort, activeMaxTokens, initialTimeoutMs);
+
+  if (activeEffort === "medium" && (response.status === 400 || response.status === 422)) {
+    activeEffort = "low";
+    response = await post(activeEffort, activeMaxTokens, initialTimeoutMs);
+  }
+  if (structured && activeMaxTokens > 8192 && (response.status === 400 || response.status === 422)) {
+    activeMaxTokens = 8192;
+    response = await post(activeEffort, activeMaxTokens, initialTimeoutMs);
   }
 
   if (!response.ok) {
-    if (response.status === 429) {
-      throw new DeployDirectError(
-        429,
-        "API Deploy tạm thời giới hạn lưu lượng (HTTP 429). Vui lòng thử lại sau ít giây.",
-        "RATE_LIMIT",
-      );
-    }
-    throw new DeployDirectError(
-      response.status >= 500 ? 502 : response.status,
-      `API Deploy chưa trả lời được yêu cầu (HTTP ${response.status}).`,
-    );
+    throwDeployHttpError(response.status);
   }
 
-  const body = (await response.json().catch(() => null)) as {
-    choices?: Array<{
-      message?: { content?: unknown };
-      finish_reason?: unknown;
-    }>;
-  } | null;
+  let parsed = await parseDeployResponse(response);
+  if (!parsed.rawContent && !parsed.upstreamError) {
+    console.warn("[deploy-direct] empty_content", {
+      structured,
+      effort: activeEffort,
+      maxTokens: activeMaxTokens,
+      finishReason: parsed.finishReason,
+      hasReasoning: parsed.hasReasoning,
+      bodyLength: parsed.bodyLength,
+    });
+    if (activeEffort !== "none" || structured) {
+      const retryTokens = Math.min(activeMaxTokens, 8192);
+      const retryResponse = await post("none", retryTokens, 35_000);
+      if (!retryResponse.ok) {
+        throwDeployHttpError(retryResponse.status);
+      }
+      parsed = await parseDeployResponse(retryResponse);
+    }
+  }
 
-  const choice = body?.choices?.[0];
-  const rawContent = typeof choice?.message?.content === "string" ? choice.message.content.trim() : "";
-  const finishReason = choice?.finish_reason;
+  const rawContent = parsed.rawContent;
+  const finishReason = parsed.finishReason;
   if (!rawContent) {
-    throw new DeployDirectError(502, "API Deploy trả về nội dung rỗng.");
+    throw new DeployDirectError(
+      502,
+      parsed.upstreamError ? `API Deploy báo lỗi: ${parsed.upstreamError}` : "API Deploy trả về nội dung rỗng.",
+    );
   }
 
   const finalContent =

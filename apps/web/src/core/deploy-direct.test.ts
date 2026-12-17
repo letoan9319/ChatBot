@@ -218,4 +218,93 @@ describe("deploy-direct helpers", () => {
     expect(conceptSys).toContain("Đây là câu hỏi khái niệm");
     expect(conceptSys).not.toContain("không giải trọn bài");
   });
+
+  it("retries structured generation with reasoning_effort=none and 8192 tokens when Deploy returns empty content + reasoning_content", async () => {
+    process.env.DEPLOY_API_KEY = "deploy-secret";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const capturedBodies: Array<{ reasoning_effort?: string; max_completion_tokens?: number }> = [];
+    const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body)));
+      if (capturedBodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: null, reasoning_content: "Thinking for too long..." },
+                finish_reason: "length",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: { content: "Câu 1: Ma trận đơn vị là gì?\nA. ...\nB. ...\nC. ...\nD. ...\nĐáp án: A\nGiải thích: ..." },
+              finish_reason: "stop",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    try {
+      const result = await callDeployDirect({
+        question: "Soạn 20 câu trắc nghiệm về \"Ôn tập chương 2 đại số\", môn Đại số tuyến tính.\nMức độ: Trung bình.\nCâu 1: ...",
+        history: [],
+        chunks: [],
+        fetchImpl: mockFetch,
+      });
+
+      expect(result.content).toContain("Câu 1: Ma trận đơn vị là gì?");
+      expect(capturedBodies).toHaveLength(2);
+      expect(capturedBodies[0]).toMatchObject({ reasoning_effort: "low", max_completion_tokens: 16384 });
+      expect(capturedBodies[1]).toMatchObject({ reasoning_effort: "none", max_completion_tokens: 8192 });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("extracts array-of-parts content and surfaces inline HTTP 200 upstream error messages", async () => {
+    process.env.DEPLOY_API_KEY = "deploy-secret";
+    const partsFetch: typeof fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: { content: [{ type: "text", text: "Câu 1: Định thức cấp 2?" }] },
+              finish_reason: "stop",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const okResult = await callDeployDirect({
+      question: "Soạn 5 câu trắc nghiệm về Định thức.\nMức độ: Dễ.\nCâu 1: ...",
+      history: [],
+      chunks: [],
+      fetchImpl: partsFetch,
+    });
+    expect(okResult.content).toBe("Câu 1: Định thức cấp 2?");
+
+    const upstreamErrFetch: typeof fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: { message: "Upstream busy" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await expect(
+      callDeployDirect({
+        question: "Soạn 5 câu trắc nghiệm về Định thức.\nMức độ: Dễ.\nCâu 1: ...",
+        history: [],
+        chunks: [],
+        fetchImpl: upstreamErrFetch,
+      }),
+    ).rejects.toThrow("Upstream busy");
+  });
 });

@@ -121,3 +121,42 @@ def test_deploy_chat_formats_multimodal_question_images(monkeypatch):
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,abc123"}},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,png456"}},
     ]
+
+
+def test_deploy_empty_content_with_reasoning_retries_with_none_and_8192_tokens(monkeypatch):
+    seen = []
+
+    def post(url, *, headers, json, timeout):
+        seen.append(json)
+        if len(seen) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {"content": None, "reasoning_content": "long reasoning"},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Câu 1: A?"}, "finish_reason": "stop"}]},
+        )
+
+    monkeypatch.setattr("study_worker.deploy_chat.httpx.post", post)
+    out = list(
+        generate(
+            "deploy-test-key",
+            [{"role": "user", "content": "Soạn 20 câu"}],
+            reasoning_effort="low",
+            max_output_tokens=16384,
+        )
+    )
+    assert out == ["Câu 1: A?"]
+    assert len(seen) == 2
+    assert seen[0]["reasoning_effort"] == "low"
+    assert seen[0]["max_completion_tokens"] == 16384
+    assert seen[1]["reasoning_effort"] == "none"
+    assert seen[1]["max_completion_tokens"] == 8192
