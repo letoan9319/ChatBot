@@ -2,7 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { groupReactionOptions } from "@/core/group-reactions";
 import { learningPlanSchema } from "@/core/learning-plan";
-import { lessonIdSchema, lessonSaveSchema, quizSubmitSchema } from "@/core/course";
+import {
+  assembleCourseExam,
+  courseExamPrompt,
+  courseQuizSessionSubmitSchema,
+  lessonIdSchema,
+  lessonSaveSchema,
+  parseCourseExamBlocks,
+  pickCourseExamDistribution,
+  quizSubmitSchema,
+  type CourseExamItem,
+} from "@/core/course";
 import { practiceSchema } from "@/core/self-study-ai";
 import { addCardsSchema, CARD_COLUMNS, editCardSchema, MAX_CARDS_PER_PLAN, reviewSchema, studyToday } from "@/core/study-cards";
 import { serviceClient, sessionClient, storageAdmin } from "@/core/supabase-server";
@@ -82,6 +92,7 @@ const failures: Record<string, [number, string]> = {
   CARD_LIMIT: [409, "Đã đạt giới hạn thẻ (500 thẻ mỗi kế hoạch, 5.000 thẻ mỗi tài khoản)."],
   QUIZ_REQUIRED: [409,"Bài học này có bài kiểm tra. Hãy làm bài kiểm tra để hoàn thành."],
   NO_QUIZ: [409, "Bài học này chưa có câu hỏi kiểm tra."],
+  ALREADY_SUBMITTED: [409, "Bài kiểm tra này đã được nộp trước đó. Hãy tạo bộ đề mới."],
   INVALID_SOURCES: [400, "Nguồn trích dẫn phải là tài liệu đã công bố trong kho chung."],
   EMPTY_LESSON: [400, "Bài giảng trống không thể công bố."],
   INVALID_GROUP: [400, "Tên hoặc nội dung nhóm học không hợp lệ."],
@@ -135,6 +146,10 @@ const editMessageSchema = z.object({
 }).strict();
 const pinMessageSchema = z.object({
   pinned: z.boolean(),
+}).strict();
+const courseVideoUploadSchema = z.object({
+  sizeBytes: z.number().int().min(1).max(100 * 1024 * 1024),
+  contentType: z.literal("video/mp4"),
 }).strict();
 const openDirectSchema = z.object({
   targetUserId: uuid,
@@ -469,7 +484,7 @@ async function handle(request: NextRequest) {
         const value = lessonSaveSchema.parse(await body());
         const { data, error } = await db.rpc("app_save_course_lesson", {
           p_lesson: value.lessonId, p_body: value.body, p_quiz: value.quiz,
-          p_sources: value.sources, p_publish: value.publish,
+          p_sources: value.sources, p_publish: value.publish, p_video: value.video ?? null,
         });
         checkCourse(error);
         return json(data);
@@ -480,6 +495,114 @@ async function handle(request: NextRequest) {
           const { data, error } = await db.rpc("app_course_lesson", { p_lesson: lesson });
           checkCourse(error);
           if (!data) throw new ApiError(404, "Bài học chưa có bài giảng được công bố.");
+          return json(data);
+        }
+        if (parts.length === 4 && parts[3] === "video-upload" && method === "POST") {
+          const { data: roleRows, error: roleError } = await db
+            .from("user_roles")
+            .select("role")
+            .eq("user_id", user.id);
+          check(roleError);
+          if (!resolveUserPermissions(extractRoleNames(roleRows)).canManageCourse) {
+            throw new ApiError(403, "Chỉ giảng viên, quản lý tài liệu hoặc quản trị viên mới có thể tải video bài giảng.");
+          }
+          const uploadInput = courseVideoUploadSchema.parse(await body());
+          if (!isR2Configured()) {
+            throw new ApiError(503, "Dịch vụ lưu trữ video R2 chưa được cấu hình.");
+          }
+          await consumeR2Op("class_a", 1);
+          const storagePath = `course-videos/${lesson}/${crypto.randomUUID()}.mp4`;
+          const uploadUrl = createR2SignedUploadUrl(storagePath, uploadInput.contentType, 3600);
+          return json({ uploadUrl, storagePath }, 201);
+        }
+        if (parts.length === 4 && parts[3] === "video" && method === "GET") {
+          const { data, error } = await db.rpc("app_course_lesson_video", { p_lesson: lesson });
+          checkCourse(error);
+          const video = data as { storage_path?: string; title?: string } | null;
+          if (!video?.storage_path) {
+            throw new ApiError(404, "Bài học chưa có video MP4 tải lên.");
+          }
+          if (!isR2Configured()) {
+            throw new ApiError(503, "Dịch vụ lưu trữ video R2 chưa được cấu hình.");
+          }
+          await consumeR2Op("class_b", 1);
+          const signedUrl = createR2SignedDownloadUrl(video.storage_path, { expiresSeconds: 3600 });
+          return NextResponse.redirect(signedUrl, {
+            status: 307,
+            headers: { "Cache-Control": "private, no-store" },
+          });
+        }
+        if (parts.length === 4 && parts[3] === "quiz" && method === "GET") {
+          const { data, error } = await db.rpc("app_get_active_course_quiz", { p_lesson: lesson });
+          checkCourse(error);
+          return json(data ?? null);
+        }
+        if (parts.length === 4 && parts[3] === "quiz" && method === "POST") {
+          emptyBodySchema.parse(await body());
+          if (!isDirectDeployConfigured()) {
+            throw new ApiError(
+              503,
+              "Tính năng tạo đề kiểm tra AI hiện tạm chưa sẵn sàng. Vui lòng thử lại sau.",
+              "WORKER_OFFLINE",
+            );
+          }
+          const { data: prepData, error: prepError } = await db.rpc("app_prepare_course_quiz", { p_lesson: lesson });
+          if (prepError) {
+            const limited = await rateLimitResponse(db, prepError);
+            if (limited) return limited;
+          }
+          checkCourse(prepError);
+          const prep = (prepData ?? {}) as { lesson_body?: string; chunks?: DirectChatChunk[] };
+          const chunks = Array.isArray(prep.chunks) ? prep.chunks : [];
+          const lessonBody = typeof prep.lesson_body === "string" ? prep.lesson_body : "";
+          const dist = pickCourseExamDistribution();
+          const subjectKey = lesson.split(".")[0] as z.infer<typeof subjectSchema>;
+
+          const firstGen = await callDeployDirect({
+            question: courseExamPrompt(lesson, dist, [], lessonBody),
+            history: [],
+            chunks,
+            subject: subjectKey,
+          });
+          const candidates: CourseExamItem[] = parseCourseExamBlocks(firstGen.content);
+          let assembled = assembleCourseExam(candidates, dist);
+          const missingTotal = assembled.missing.easy + assembled.missing.medium + assembled.missing.hard;
+          if (missingTotal > 0) {
+            const topUp = await callDeployDirect({
+              question: courseExamPrompt(
+                lesson,
+                assembled.missing,
+                candidates.map((item) => item.question),
+                lessonBody,
+              ),
+              history: [],
+              chunks,
+              subject: subjectKey,
+            });
+            candidates.push(...parseCourseExamBlocks(topUp.content));
+            assembled = assembleCourseExam(candidates, dist);
+          }
+          const remaining = assembled.missing.easy + assembled.missing.medium + assembled.missing.hard;
+          if (remaining > 0 || assembled.items.length !== 20) {
+            throw new ApiError(
+              502,
+              "AI chưa tạo đủ 20 câu hỏi hợp lệ theo cơ cấu mức độ. Vui lòng thử lại.",
+            );
+          }
+          const { data: sessionData, error: sessionError } = await db.rpc("app_create_course_quiz_session", {
+            p_lesson: lesson,
+            p_questions: assembled.items,
+          });
+          checkCourse(sessionError);
+          return json(sessionData, 201);
+        }
+        if (parts.length === 5 && parts[3] === "quiz" && parts[4] === "submit" && method === "POST") {
+          const { sessionId, answers } = courseQuizSessionSubmitSchema.parse(await body());
+          const { data, error } = await db.rpc("app_submit_course_quiz_session", {
+            p_session: sessionId,
+            p_answers: answers,
+          });
+          checkCourse(error);
           return json(data);
         }
         if (parts.length === 4 && parts[3] === "submit" && method === "POST") {

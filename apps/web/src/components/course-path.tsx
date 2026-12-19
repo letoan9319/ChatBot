@@ -2,34 +2,56 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  chapterProgress, course, courseProgress, findLesson, lessonStates, nextLesson, PASS_SCORE, subjectLessons,
+  chapterProgress, course, COURSE_EXAM_COUNT, courseProgress, courseQuizDifficultyLabels,
+  extractYouTubeVideoId, findLesson, lessonStates, nextLesson, PASS_SCORE, resolveLessonVideo,
+  sampleLessonVideos, subjectLessons,
+  type CourseExamSession, type CourseQuizDifficulty, type CourseVideo,
   type LessonProgress, type LessonSource, type LessonState,
 } from "@/core/course";
 import type { Source } from "@/core/types";
 import { subjects, type Subject } from "@/core/validation";
 import { Markdown } from "./markdown";
+import { StudioVideoPlayer } from "./studio-video-player";
 import styles from "./course-path.module.css";
 
-type Overview = { published: { lesson_id: string; questions: number }[]; progress: LessonProgress[] };
-type PublishedLesson = { lesson_id: string; body: string; sources: LessonSource[]; quiz: { question: string; options: string[] }[] };
-type QuizResult = { score: number; passed: boolean; results: { correct: boolean; answer: number; explanation: string }[] };
+type Overview = { published: { lesson_id: string; questions: number; has_video?: boolean }[]; progress: LessonProgress[] };
+type PublishedLesson = {
+  lesson_id: string;
+  body: string;
+  sources: LessonSource[];
+  video?: CourseVideo | null;
+};
+type ExamQuizResult = {
+  session_id: string;
+  score: number;
+  correct_count: number;
+  total: number;
+  passed: boolean;
+  results: { correct: boolean; answer: number; explanation: string; difficulty: CourseQuizDifficulty }[];
+};
 
 const stateLabels: Record<LessonState, string> = { passed: "Đã xong", current: "Đang học", open: "Đã mở", locked: "Chưa mở" };
 const subjectIds = Object.keys(subjects) as Subject[];
 
-async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+async function call<T>(path: string, method = "GET", body?: unknown, timeoutMs = 15000): Promise<T> {
   const response = await fetch("/api/" + path, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || "Không tải được lộ trình học. Hãy thử lại.");
   return data as T;
 }
 
-export function CoursePath({ onAsk }: { onAsk: (subject: Subject, lessonId: string) => void }) {
+export function CoursePath({
+  onAsk,
+  onQuotaChanged,
+}: {
+  onAsk: (subject: Subject, lessonId: string) => void;
+  onQuotaChanged?: () => void;
+}) {
   const [overviews, setOverviews] = useState<Partial<Record<Subject, Overview>>>({});
   const [subject, setSubject] = useState<Subject | null>(null);
   const [lessonId, setLessonId] = useState<string | null>(null);
@@ -61,7 +83,7 @@ export function CoursePath({ onAsk }: { onAsk: (subject: Subject, lessonId: stri
   if (subject && lessonId) {
     return <LessonView key={lessonId} subject={subject} lessonId={lessonId} overview={overviews[subject]!}
       onBack={() => setLessonId(null)} onOpen={setLessonId} onAsk={() => onAsk(subject, lessonId)}
-      onProgress={() => refreshSubject(subject)} />;
+      onProgress={() => refreshSubject(subject)} onQuotaChanged={onQuotaChanged} />;
   }
   if (subject) {
     return <SubjectPath subject={subject} overview={overviews[subject]!} onBack={() => setSubject(null)} onOpen={setLessonId} />;
@@ -69,7 +91,7 @@ export function CoursePath({ onAsk }: { onAsk: (subject: Subject, lessonId: stri
   return <section className={styles.subjects} aria-labelledby="course-subjects-heading">
     <header className={styles.intro}>
       <h2 id="course-subjects-heading">Lộ trình môn học</h2>
-      <p>Chọn một môn và học từng bài. Đạt ít nhất {PASS_SCORE}% số điểm để mở bài tiếp theo.</p>
+      <p>Chọn một môn và học từng bài. Hoàn thành bài kiểm tra AI 20 câu và đạt ít nhất {PASS_SCORE}% để mở bài tiếp theo.</p>
     </header>
     <div className={styles.subjectGrid}>
       {subjectIds.map(id => {
@@ -103,7 +125,7 @@ function SubjectPath({ subject, overview, onBack, onOpen }: {
   subject: Subject; overview: Overview; onBack: () => void; onOpen: (id: string) => void;
 }) {
   const states = lessonStates(subject, overview.progress);
-  const published = new Set(overview.published.map(item => item.lesson_id));
+  const publishedMap = new Map(overview.published.map(item => [item.lesson_id, item]));
   const next = nextLesson(subject, overview.progress);
   const { done, total } = courseProgress(subject, overview.progress);
   return <section className={styles.path} aria-labelledby="course-path-heading">
@@ -134,11 +156,14 @@ function SubjectPath({ subject, overview, onBack, onOpen }: {
             <ul className={styles.lessons}>
               {chapter.lessons.map((lesson, index) => {
                 const state = states.get(lesson.id)!;
+                const pubInfo = publishedMap.get(lesson.id);
+                const hasVideo = Boolean(pubInfo?.has_video || sampleLessonVideos[lesson.id]);
                 return <li key={lesson.id}>
                   <button type="button" disabled={state === "locked"} onClick={() => onOpen(lesson.id)} data-state={state}>
                     <span className={styles.lessonNumber}>{chapter.number}.{index + 1}</span>
                     <span className={styles.lessonTitle}>{lesson.title}</span>
-                    {state !== "locked" && !published.has(lesson.id) && <span className={styles.meta}>Học cùng trợ giảng</span>}
+                    {hasVideo && <span className={styles.videoChip}>Có video</span>}
+                    {state !== "locked" && !pubInfo && <span className={styles.meta}>Học cùng trợ giảng</span>}
                     <span className={styles.badge} data-state={state}>{stateLabels[state]}</span>
                   </button>
                 </li>;
@@ -151,32 +176,62 @@ function SubjectPath({ subject, overview, onBack, onOpen }: {
   </section>;
 }
 
-function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProgress }: {
+function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProgress, onQuotaChanged }: {
   subject: Subject; lessonId: string; overview: Overview;
   onBack: () => void; onOpen: (id: string) => void; onAsk: () => void; onProgress: () => Promise<void>;
+  onQuotaChanged?: () => void;
 }) {
   const found = findLesson(lessonId)!;
   const isPublished = overview.published.some(item => item.lesson_id === lessonId);
   const [lesson, setLesson] = useState<PublishedLesson | null>(null);
   const [loading, setLoading] = useState(isPublished);
-  const [attempt, setAttempt] = useState(0);
+  const [lessonAttempt, setLessonAttempt] = useState(0);
   const [error, setError] = useState("");
+  const [session, setSession] = useState<CourseExamSession | null>(null);
+  const [loadingQuiz, setLoadingQuiz] = useState(true);
+  const [generatingQuiz, setGeneratingQuiz] = useState(false);
+  const [quizError, setQuizError] = useState("");
   const [answers, setAnswers] = useState<(number | null)[]>([]);
-  const [result, setResult] = useState<QuizResult | null>(null);
+  const [result, setResult] = useState<ExamQuizResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
-    if (!isPublished) return;
+    if (!isPublished) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     setError("");
     call<PublishedLesson>(`course/lessons/${lessonId}`)
-      .then(data => { if (active) { setLesson(data); setAnswers(data.quiz.map(() => null)); } })
+      .then(data => { if (active) setLesson(data); })
       .catch(reason => { if (active) setError((reason as Error).message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [isPublished, lessonId, attempt]);
+  }, [isPublished, lessonId, lessonAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingQuiz(true);
+    setQuizError("");
+    call<CourseExamSession | null>(`course/lessons/${lessonId}/quiz`)
+      .then(data => {
+        if (!active) return;
+        if (data && Array.isArray(data.questions) && data.questions.length === COURSE_EXAM_COUNT) {
+          setSession(data);
+          setAnswers(data.questions.map(() => null));
+        } else {
+          setSession(null);
+          setAnswers([]);
+        }
+      })
+      .catch(() => {
+        if (active) setSession(null);
+      })
+      .finally(() => { if (active) setLoadingQuiz(false); });
+    return () => { active = false; };
+  }, [lessonId]);
 
   const ordered = subjectLessons(subject);
   const position = ordered.findIndex(item => item.id === lessonId);
@@ -186,40 +241,57 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
   const progress = overview.progress.find(item => item.lesson_id === lessonId);
   const passed = Boolean(progress?.passed_at) || finished;
   const canContinue = following && (passed || (states.get(following.id) ?? "locked") !== "locked");
+  const resolvedVideo = resolveLessonVideo(lessonId, lesson?.video);
   const sources: Source[] = (lesson?.sources ?? []).map(source => ({
     id: source.label, label: source.label, document_id: source.document_id, document_name: source.document_name,
     page: source.page, section: null, paragraph: null, chunk_id: source.chunk_id,
   }));
 
+  async function generateExam() {
+    if (generatingQuiz || busy) return;
+    setGeneratingQuiz(true);
+    setQuizError("");
+    setResult(null);
+    try {
+      const created = await call<CourseExamSession>(`course/lessons/${lessonId}/quiz`, "POST", {}, 90000);
+      setSession(created);
+      setAnswers(created.questions.map(() => null));
+    } catch (reason) {
+      setQuizError((reason as Error).message);
+    } finally {
+      onQuotaChanged?.();
+      setGeneratingQuiz(false);
+    }
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!lesson || busy || answers.some(answer => answer === null)) return;
+    if (!session || busy || answers.some(answer => answer === null)) return;
     setBusy(true);
-    setError("");
+    setQuizError("");
     try {
-      const graded = await call<QuizResult>(`course/lessons/${lessonId}/submit`, "POST", { answers });
+      const graded = await call<ExamQuizResult>(`course/lessons/${lessonId}/quiz/submit`, "POST", {
+        sessionId: session.session_id,
+        answers,
+      });
       setResult(graded);
       if (graded.passed) setFinished(true);
       await onProgress();
     } catch (reason) {
-      setError((reason as Error).message);
+      setQuizError((reason as Error).message);
     } finally { setBusy(false); }
   }
 
-  async function complete() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await call(`course/lessons/${lessonId}/complete`, "POST", {});
-      setFinished(true);
-      await onProgress();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally { setBusy(false); }
-  }
+  const diffCounts = (session?.questions ?? []).reduce(
+    (acc, item) => {
+      acc[item.difficulty] += 1;
+      return acc;
+    },
+    { easy: 0, medium: 0, hard: 0 },
+  );
+  const passCount = Math.ceil((COURSE_EXAM_COUNT * PASS_SCORE) / 100);
+  const ytId = resolvedVideo?.video.provider === "youtube" ? extractYouTubeVideoId(resolvedVideo.video.url) : null;
 
-  const quiz = lesson?.quiz ?? [];
   return <article className={styles.lesson} aria-labelledby="lesson-heading">
     <button type="button" className={styles.back} onClick={onBack}>Lộ trình {subjects[subject]}</button>
     <header className={styles.lessonHeader}>
@@ -232,6 +304,34 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
       <ul>{found.lesson.objectives.map(objective => <li key={objective}>{objective}</li>)}</ul>
     </section>
 
+    {resolvedVideo && (
+      <section className={styles.videoCard} aria-label="Video bài học">
+        <div className={styles.videoHeader}>
+          <strong>{resolvedVideo.video.title || "Video bài giảng"}</strong>
+          <span className={styles.badge} data-state={resolvedVideo.isSample ? "current" : "passed"}>
+            {resolvedVideo.isSample ? "Video mẫu minh họa" : "Video bài giảng"}
+          </span>
+        </div>
+        {resolvedVideo.video.provider === "youtube" && ytId && (
+          <div className={styles.videoFrameWrap}>
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${ytId}`}
+              title={resolvedVideo.video.title || "Video bài học"}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+            />
+          </div>
+        )}
+        {resolvedVideo.video.provider === "r2" && (
+          <StudioVideoPlayer
+            src={`/api/course/lessons/${lessonId}/video`}
+            title={resolvedVideo.video.title || "Video bài giảng"}
+          />
+        )}
+      </section>
+    )}
+
     {loading && <p className={styles.meta} role="status">Đang tải bài giảng…</p>}
     {lesson && <section className={styles.body} aria-label="Bài giảng">
       <Markdown content={lesson.body} chatMath sources={sources}
@@ -242,49 +342,91 @@ function LessonView({ subject, lessonId, overview, onBack, onOpen, onAsk, onProg
     </section>}
     {!loading && !lesson && !isPublished && <section className={styles.notice}>
       <strong>Bài giảng chính thức đang được biên soạn</strong>
-      <p>Trong lúc chờ, bạn có thể nhờ trợ giảng giảng bài này dựa trên giáo trình trong kho chung, rồi đánh dấu đã học xong.</p>
+      <p>Bạn có thể nhờ trợ giảng giảng bài này dựa trên giáo trình trong kho chung, rồi làm bài kiểm tra AI 20 câu bên dưới để qua bài.</p>
     </section>}
 
     <div className={styles.actions}>
       <button type="button" onClick={onAsk}>{lesson ? "Hỏi trợ giảng về bài này" : "Nhờ trợ giảng giảng bài này"}</button>
     </div>
 
-    {lesson && quiz.length > 0 && <form className={styles.quiz} onSubmit={submit} aria-labelledby="quiz-heading">
-      <h3 id="quiz-heading">Kiểm tra cuối bài</h3>
-      <p className={styles.meta}>{quiz.length} câu · đạt {PASS_SCORE}% để mở bài tiếp theo.</p>
-      {quiz.map((item, index) => {
-        const graded = result?.results[index];
-        return <fieldset key={index} disabled={busy || Boolean(result)} data-result={graded ? (graded.correct ? "correct" : "wrong") : undefined}>
-          <legend><span>Câu {index + 1}.</span> <Markdown content={item.question} chatMath /></legend>
-          {item.options.map((option, optionIndex) => <label key={optionIndex} className={styles.option}
-            data-answer={graded && optionIndex === graded.answer ? "true" : undefined}>
-            <input type="radio" name={`q${index}`} checked={answers[index] === optionIndex}
-              onChange={() => setAnswers(current => current.map((value, i) => i === index ? optionIndex : value))} />
-            <span>{String.fromCharCode(65 + optionIndex)}.</span> <Markdown content={option} chatMath />
-          </label>)}
-          {graded && <p className={styles.feedback}>{graded.correct ? "Đúng." : `Chưa đúng. Đáp án: ${String.fromCharCode(65 + graded.answer)}.`}
-            {graded.explanation && <> {graded.explanation}</>}</p>}
-        </fieldset>;
-      })}
-      {result && <p className={styles.score} data-passed={result.passed} role="status">
-        {result.passed ? `Bạn đạt ${result.score}%. Đã mở bài tiếp theo.` : `Bạn đạt ${result.score}%. Cần ${PASS_SCORE}% để qua bài, hãy đọc lại phần giảng và thử lại.`}
-      </p>}
-      <div className={styles.actions}>
-        {!result && <button type="submit" className={styles.primary} disabled={busy || answers.some(answer => answer === null)}>
-          {busy ? "Đang chấm…" : "Nộp bài"}
-        </button>}
-        {result && <button type="button" onClick={() => { setResult(null); setAnswers(quiz.map(() => null)); }}>Làm lại</button>}
-      </div>
-    </form>}
-
-    {!loading && (!isPublished || (lesson && quiz.length === 0)) && !passed && !error && <div className={styles.actions}>
-      <button type="button" className={styles.primary} disabled={busy} onClick={complete}>{busy ? "Đang lưu…" : "Đánh dấu đã học xong"}</button>
-    </div>}
-
     {error && <div className={styles.actions} role="alert">
       <p className={styles.error}>{error}</p>
-      {isPublished && !lesson && <button type="button" onClick={() => setAttempt(value => value + 1)}>Thử lại</button>}
+      {isPublished && !lesson && <button type="button" onClick={() => setLessonAttempt(value => value + 1)}>Thử lại</button>}
     </div>}
+
+    <section className={styles.quiz} aria-labelledby="quiz-heading">
+      <div className={styles.quizHeadingRow}>
+        <div>
+          <h3 id="quiz-heading">Kiểm tra qua bài ({COURSE_EXAM_COUNT} câu AI)</h3>
+          <p className={styles.meta}>
+            {session
+              ? `${diffCounts.easy} Dễ · ${diffCounts.medium} Trung bình · ${diffCounts.hard} Khó · Đạt từ ${PASS_SCORE}% (${passCount}/${COURSE_EXAM_COUNT} câu) để qua bài.`
+              : `Đề gồm ${COURSE_EXAM_COUNT} câu ngẫu nhiên (11–12 Dễ, 6–7 Trung bình, 1–2 Khó). Đạt từ ${PASS_SCORE}% (${passCount}/${COURSE_EXAM_COUNT} câu) để mở bài tiếp theo.`}
+          </p>
+        </div>
+        {session && !generatingQuiz && (
+          <button type="button" disabled={busy} onClick={generateExam}>
+            Tạo bộ đề mới ({COURSE_EXAM_COUNT} câu)
+          </button>
+        )}
+      </div>
+
+      {loadingQuiz && <p className={styles.meta} role="status">Đang kiểm tra bộ đề đang làm…</p>}
+
+      {!loadingQuiz && !session && (
+        <div className={styles.actions}>
+          <button type="button" className={styles.primary} disabled={generatingQuiz} onClick={generateExam}>
+            {generatingQuiz ? "AI đang tạo 20 câu hỏi…" : `Tạo đề kiểm tra AI (${COURSE_EXAM_COUNT} câu)`}
+          </button>
+        </div>
+      )}
+
+      {generatingQuiz && session && (
+        <p className={styles.meta} role="status">AI đang tạo bộ đề 20 câu mới…</p>
+      )}
+
+      {quizError && <p className={styles.error} role="alert">{quizError}</p>}
+
+      {session && !generatingQuiz && (
+        <form className={styles.quizForm} onSubmit={submit}>
+          {session.questions.map((item, index) => {
+            const graded = result?.results[index];
+            return <fieldset key={index} disabled={busy || Boolean(result)} data-result={graded ? (graded.correct ? "correct" : "wrong") : undefined}>
+              <legend>
+                <span>Câu {index + 1}.</span>
+                <span className={styles.difficultyBadge} data-difficulty={item.difficulty}>
+                  {courseQuizDifficultyLabels[item.difficulty]}
+                </span>
+                <Markdown content={item.question} chatMath />
+              </legend>
+              {item.options.map((option, optionIndex) => <label key={optionIndex} className={styles.option}
+                data-answer={graded && optionIndex === graded.answer ? "true" : undefined}>
+                <input type="radio" name={`q${index}`} checked={answers[index] === optionIndex}
+                  onChange={() => setAnswers(current => current.map((value, i) => i === index ? optionIndex : value))} />
+                <span>{String.fromCharCode(65 + optionIndex)}.</span> <Markdown content={option} chatMath />
+              </label>)}
+              {graded && <p className={styles.feedback}>
+                {graded.correct ? "Đúng." : `Chưa đúng. Đáp án: ${String.fromCharCode(65 + graded.answer)}.`}
+                {graded.explanation && <> {graded.explanation}</>}
+              </p>}
+            </fieldset>;
+          })}
+          {result && <p className={styles.score} data-passed={result.passed} role="status">
+            {result.passed
+              ? `Bạn đạt ${result.score}% (${result.correct_count}/${result.total} câu). Đã mở bài tiếp theo.`
+              : `Bạn đạt ${result.score}% (${result.correct_count}/${result.total} câu). Cần ${PASS_SCORE}% để qua bài, hãy tạo bộ đề mới và thử lại.`}
+          </p>}
+          <div className={styles.actions}>
+            {!result && <button type="submit" className={styles.primary} disabled={busy || answers.some(answer => answer === null)}>
+              {busy ? "Đang chấm…" : "Nộp bài"}
+            </button>}
+            {result && <button type="button" className={styles.primary} disabled={generatingQuiz} onClick={generateExam}>
+              Tạo bộ đề mới ({COURSE_EXAM_COUNT} câu)
+            </button>}
+          </div>
+        </form>
+      )}
+    </section>
 
     <nav className={styles.pager} aria-label="Chuyển bài">
       {previous ? <button type="button" onClick={() => onOpen(previous.id)}>Bài trước</button> : <span />}

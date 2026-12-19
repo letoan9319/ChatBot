@@ -6,11 +6,11 @@ export function shouldShowWelcomeGuide(welcome: unknown, hasConversation: boolea
 
 export const guideTopics = {
   study: {
-    title: "Trợ giảng",
+    title: "Chat với AI",
     intro: "Hỏi về một khái niệm, gửi đề bài và mở nguồn để đối chiếu lời giải.",
     art: "tutor",
     steps: [
-      "Vào Học tập. Nhập câu hỏi, dán ảnh đề bài hoặc yêu cầu vẽ đồ thị hàm số và sơ đồ lực vào ô chat; chọn môn học hoặc tài liệu qua nút cộng nếu muốn thu hẹp phạm vi.",
+      "Vào Chat với AI. Nhập câu hỏi, dán ảnh đề bài hoặc yêu cầu vẽ đồ thị hàm số và sơ đồ lực vào ô chat; chọn môn học hoặc tài liệu qua nút cộng nếu muốn thu hẹp phạm vi.",
       "Trợ giảng tự động ưu tiên tài liệu bạn chọn và kho học liệu chung, đồng thời tự mở rộng sang nguồn mở uy tín, ảnh minh họa và đồ thị tương tác khi cần làm rõ khái niệm.",
       "Bấm Dừng khi muốn ngắt phản hồi. Chọn trích dẫn dưới câu trả lời, mở Nguồn để đối chiếu trang gốc, hoặc bấm vào ảnh minh họa để xem phóng to.",
     ],
@@ -34,7 +34,7 @@ export const guideTopics = {
     steps: [
       "Mở mục Gần đây ở thanh bên trái để tìm theo tên và quay lại các phiên học đã lưu.",
       "Di chuột vào một phiên rồi chọn nút ba chấm dọc để Ghim lên đầu, Đổi tên, Đánh dấu chưa đọc hoặc Xóa phiên đó.",
-      "Trong Học tập, chọn Chat tạm thời khi muốn đặt câu hỏi mà không lưu vào danh sách phiên ở thanh bên.",
+      "Trong Chat với AI, chọn Chat tạm thời khi muốn đặt câu hỏi mà không lưu vào danh sách phiên ở thanh bên.",
     ],
     action: "Mở lịch sử trò chuyện",
   },
@@ -66,7 +66,7 @@ export const guideTopics = {
     art: "progress",
     steps: [
       "Vào Tổng quan để xem chuỗi ngày học, tổng số ngày học, tài liệu sẵn sàng và những phiên đã lưu.",
-      "Trong Học tập, chọn chuỗi ngày học trên thanh đầu trang để xem các ngày đã được ghi nhận.",
+      "Trong Chat với AI, chọn chuỗi ngày học trên thanh đầu trang để xem các ngày đã được ghi nhận.",
       "Mở Thông báo trên thanh đầu trang để xem cập nhật về tài liệu, câu trả lời và nhóm học. Chọn thông báo để đến nội dung liên quan khi có liên kết.",
     ],
     action: "Mở tổng quan",

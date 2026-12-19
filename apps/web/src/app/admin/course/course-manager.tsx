@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/markdown";
+import { StudioVideoPlayer } from "@/components/studio-video-player";
 import {
-  course, draftPrompt, findLesson, parseDraft, usedSources, type LessonSource, type QuizItem,
+  course, draftPrompt, extractYouTubeVideoId, findLesson, parseDraft, sampleLessonVideos, usedSources,
+  type CourseVideo, type LessonSource, type QuizItem,
 } from "@/core/course";
 import type { Source } from "@/core/types";
 import { subjects, type Subject } from "@/core/validation";
@@ -12,12 +14,14 @@ import styles from "./course-manager.module.css";
 
 type ManagedLesson = {
   lesson_id: string; body: string; quiz: QuizItem[]; sources: LessonSource[];
+  video?: CourseVideo | null;
   status: "draft" | "published"; updated_at: string; published_at: string | null;
 };
-type Draft = { body: string; quiz: QuizItem[]; sources: LessonSource[] };
+type Draft = { body: string; quiz: QuizItem[]; sources: LessonSource[]; video: CourseVideo | null };
 
-const emptyDraft: Draft = { body: "", quiz: [], sources: [] };
+const emptyDraft: Draft = { body: "", quiz: [], sources: [], video: null };
 const emptyQuestion = (): QuizItem => ({ question: "", options: ["", "", "", ""], correct: 0, explanation: "" });
+const MAX_COURSE_VIDEO_BYTES = 100 * 1024 * 1024;
 const subjectIds = Object.keys(subjects) as Subject[];
 const time = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" });
 
@@ -34,7 +38,9 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
 }
 
 function toDraft(lesson?: ManagedLesson): Draft {
-  return lesson ? { body: lesson.body, quiz: lesson.quiz, sources: lesson.sources } : emptyDraft;
+  return lesson
+    ? { body: lesson.body, quiz: lesson.quiz, sources: lesson.sources, video: lesson.video ?? null }
+    : emptyDraft;
 }
 
 export function CourseManager() {
@@ -46,6 +52,8 @@ export function CourseManager() {
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [videoMode, setVideoMode] = useState<"none" | "youtube" | "r2">("none");
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [generating, setGenerating] = useState<{ startedAt: number; partial: string; jobId: string | null } | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -83,18 +91,21 @@ export function CourseManager() {
   }
 
   function choose(lessonId: string) {
-    if (lessonId === selected || busy || generating || !confirmLeave()) return;
+    if (lessonId === selected || busy || uploadingVideo || generating || !confirmLeave()) return;
+    const nextDraft = toDraft(lessons[lessonId]);
     setSelected(lessonId);
-    setDraft(toDraft(lessons[lessonId]));
+    setDraft(nextDraft);
+    setVideoMode(nextDraft.video?.provider ?? "none");
     setPreview(false);
     setMessage(null);
   }
 
   function changeSubject(value: Subject) {
-    if (value === subject || busy || generating || !confirmLeave()) return;
+    if (value === subject || busy || uploadingVideo || generating || !confirmLeave()) return;
     setSubject(value);
     setSelected(null);
     setDraft(emptyDraft);
+    setVideoMode("none");
     setMessage(null);
   }
 
@@ -119,7 +130,7 @@ export function CourseManager() {
         page: source.page, chunk_id: source.chunk_id,
       })));
       if (!cancelled.current) {
-        setDraft({ body: parsed.body, quiz: parsed.quiz, sources });
+        setDraft(current => ({ ...current, body: parsed.body, quiz: parsed.quiz, sources }));
         setPreview(true);
         setMessage({
           error: false,
@@ -141,8 +152,48 @@ export function CourseManager() {
     await stopGeneration(jobId);
   }
 
+  async function uploadMp4(file: File | undefined) {
+    if (!file || !selected || busy || uploadingVideo || generating) return;
+    if (file.type !== "video/mp4" && !file.name.toLowerCase().endsWith(".mp4")) {
+      setMessage({ error: true, text: "Chỉ hỗ trợ tệp video định dạng MP4." });
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_COURSE_VIDEO_BYTES) {
+      setMessage({ error: true, text: "Video MP4 phải nhỏ hơn hoặc bằng 100 MB." });
+      return;
+    }
+    setUploadingVideo(true);
+    setMessage(null);
+    try {
+      const signed = await call<{ uploadUrl: string; storagePath: string }>(
+        `course/lessons/${selected}/video-upload`,
+        "POST",
+        { sizeBytes: file.size, contentType: "video/mp4" },
+      );
+      const putRes = await fetch(signed.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "video/mp4" },
+        body: file,
+      });
+      if (!putRes.ok) {
+        throw new Error(`Tải video lên R2 thất bại (HTTP ${putRes.status}).`);
+      }
+      const nextTitle = draft.video?.title?.trim() || file.name.replace(/\.mp4$/i, "").slice(0, 200);
+      setVideoMode("r2");
+      setDraft(current => ({
+        ...current,
+        video: { provider: "r2", storage_path: signed.storagePath, title: nextTitle },
+      }));
+      setMessage({ error: false, text: "Đã tải video MP4 lên R2. Nhấn Lưu nháp hoặc Công bố để gắn vào bài học." });
+    } catch (reason) {
+      setMessage({ error: true, text: (reason as Error).message });
+    } finally {
+      setUploadingVideo(false);
+    }
+  }
+
   async function save(publish: boolean) {
-    if (!selected || busy || generating) return;
+    if (!selected || busy || uploadingVideo || generating) return;
     const problem = draft.quiz.findIndex(item => !item.question.trim() || item.options.some(option => !option.trim()));
     if (problem !== -1) {
       setMessage({ error: true, text: `Câu ${problem + 1} còn thiếu nội dung câu hỏi hoặc phương án.` });
@@ -152,6 +203,24 @@ export function CourseManager() {
       setMessage({ error: true, text: "Bài giảng trống không thể công bố." });
       return;
     }
+    let normalizedVideo: CourseVideo | null = null;
+    if (draft.video?.provider === "youtube") {
+      if (!extractYouTubeVideoId(draft.video.url)) {
+        setMessage({ error: true, text: "Liên kết YouTube không hợp lệ. Dùng định dạng https://www.youtube.com/watch?v=... hoặc https://youtu.be/..." });
+        return;
+      }
+      normalizedVideo = {
+        provider: "youtube",
+        url: draft.video.url.trim(),
+        title: draft.video.title.trim().slice(0, 200),
+      };
+    } else if (draft.video?.provider === "r2") {
+      normalizedVideo = {
+        provider: "r2",
+        storage_path: draft.video.storage_path,
+        title: draft.video.title.trim().slice(0, 200),
+      };
+    }
     setBusy(true);
     setMessage(null);
     try {
@@ -160,10 +229,17 @@ export function CourseManager() {
         ...(item.explanation?.trim() ? { explanation: item.explanation.trim() } : {}),
       }));
       const result = await call<ManagedLesson>("course/manage", "POST", {
-        lessonId: selected, body: draft.body, quiz, sources: usedSources(draft.body, draft.sources), publish,
+        lessonId: selected,
+        body: draft.body,
+        quiz,
+        sources: usedSources(draft.body, draft.sources),
+        publish,
+        video: normalizedVideo,
       });
       setLessons(current => ({ ...current, [result.lesson_id]: result }));
-      setDraft(toDraft(result));
+      const savedDraft = toDraft(result);
+      setDraft(savedDraft);
+      setVideoMode(savedDraft.video?.provider ?? "none");
       setMessage({ error: false, text: publish ? "Đã công bố bài giảng cho người học." : "Đã lưu bản nháp. Người học chưa thấy bản này." });
     } catch (reason) {
       setMessage({ error: true, text: (reason as Error).message });
@@ -245,7 +321,134 @@ export function CourseManager() {
 
           {message && <p className={message.error ? styles.error : styles.notice} role={message.error ? "alert" : "status"}>{message.text}</p>}
 
-          <fieldset className={styles.section} disabled={busy || Boolean(generating)}>
+          <fieldset className={styles.section} disabled={busy || uploadingVideo || Boolean(generating)}>
+            <legend>Video bài giảng</legend>
+            <div className={styles.tabs} role="group" aria-label="Nguồn video bài giảng">
+              <button
+                type="button"
+                aria-pressed={videoMode === "none"}
+                onClick={() => {
+                  setVideoMode("none");
+                  setDraft(current => ({ ...current, video: null }));
+                }}
+              >
+                Mặc định / Video mẫu
+              </button>
+              <button
+                type="button"
+                aria-pressed={videoMode === "youtube"}
+                onClick={() => {
+                  setVideoMode("youtube");
+                  setDraft(current => ({
+                    ...current,
+                    video: current.video?.provider === "youtube"
+                      ? current.video
+                      : { provider: "youtube", url: "", title: current.video?.title ?? "" },
+                  }));
+                }}
+              >
+                Liên kết YouTube
+              </button>
+              <button
+                type="button"
+                aria-pressed={videoMode === "r2"}
+                onClick={() => setVideoMode("r2")}
+              >
+                Tải MP4 lên (R2)
+              </button>
+            </div>
+            {videoMode === "none" && (
+              <p className={styles.meta}>
+                {selected && sampleLessonVideos[selected]
+                  ? `Bài học này đang dùng video mẫu mặc định: ${sampleLessonVideos[selected].title}.`
+                  : "Chưa gắn video tùy chỉnh cho bài học này."}
+              </p>
+            )}
+            {videoMode === "youtube" && draft.video?.provider === "youtube" && (() => {
+              const ytVideo = draft.video;
+              const ytId = extractYouTubeVideoId(ytVideo.url);
+              return (
+                <div className={styles.videoFields}>
+                  <label>Tiêu đề video (tùy chọn)
+                    <input
+                      value={ytVideo.title}
+                      maxLength={200}
+                      placeholder="Ví dụ: Tổng quan ý nghĩa hình học của đạo hàm"
+                      onChange={event => setDraft(current => ({
+                        ...current,
+                        video: { ...ytVideo, title: event.target.value },
+                      }))}
+                    />
+                  </label>
+                  <label>Liên kết YouTube
+                    <input
+                      value={ytVideo.url}
+                      maxLength={300}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      onChange={event => setDraft(current => ({
+                        ...current,
+                        video: { ...ytVideo, url: event.target.value },
+                      }))}
+                    />
+                  </label>
+                  {ytId && (
+                    <div className={styles.videoFrameWrap}>
+                      <iframe
+                        src={`https://www.youtube-nocookie.com/embed/${ytId}`}
+                        title={ytVideo.title || "Xem trước video YouTube"}
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                        referrerPolicy="strict-origin-when-cross-origin"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {videoMode === "r2" && (
+              <div className={styles.videoFields}>
+                <label>Tiêu đề video (tùy chọn)
+                  <input
+                    value={draft.video?.title ?? ""}
+                    maxLength={200}
+                    placeholder="Ví dụ: Bài giảng chương này"
+                    onChange={event => setDraft(current => ({
+                      ...current,
+                      video: current.video?.provider === "r2"
+                        ? { ...current.video, title: event.target.value }
+                        : current.video,
+                    }))}
+                  />
+                </label>
+                <label>Chọn tệp MP4 (tối đa 100 MB)
+                  <input
+                    type="file"
+                    accept="video/mp4"
+                    disabled={uploadingVideo}
+                    onChange={event => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      void uploadMp4(file);
+                    }}
+                  />
+                </label>
+                {uploadingVideo && <p className={styles.meta} role="status">Đang tải video MP4 lên Cloudflare R2…</p>}
+                {draft.video?.provider === "r2" && (
+                  <>
+                    <p className={styles.meta}>Đã gắn tệp: {draft.video.storage_path}</p>
+                    {current?.video?.provider === "r2" && selected && (
+                      <StudioVideoPlayer
+                        src={`/api/course/lessons/${selected}/video`}
+                        title={draft.video.title || "Video bài giảng"}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </fieldset>
+
+          <fieldset className={styles.section} disabled={busy || uploadingVideo || Boolean(generating)}>
             <legend>Bài giảng (Markdown, công thức dùng $...$)</legend>
             <div className={styles.tabs} role="group" aria-label="Chế độ xem bài giảng">
               <button type="button" aria-pressed={!preview} onClick={() => setPreview(false)}>Soạn</button>
@@ -268,8 +471,10 @@ export function CourseManager() {
           </fieldset>
 
           <fieldset className={styles.section} disabled={busy || Boolean(generating)}>
-            <legend>Câu hỏi kiểm tra ({draft.quiz.length}/10)</legend>
-            <p className={styles.meta}>Người học cần đúng 70% để qua bài. Không có câu hỏi thì người học tự đánh dấu đã học xong.</p>
+            <legend>Câu hỏi tham khảo lưu kèm ({draft.quiz.length}/10)</legend>
+            <p className={styles.meta}>
+              Lưu ý: Bài kiểm tra qua bài của người học hiện được AI sinh tự động (20 câu ngẫu nhiên gồm Dễ, Trung bình và 1–2 câu Khó, đạt từ 70%). Các câu hỏi ở đây chỉ dùng làm dữ liệu tham khảo nội bộ khi biên soạn.
+            </p>
             {draft.quiz.map((item, index) => <div key={index} className={styles.question}>
               <label>Câu {index + 1}
                 <textarea value={item.question} maxLength={600} rows={2}

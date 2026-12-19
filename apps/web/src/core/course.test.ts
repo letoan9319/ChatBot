@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  chapterProgress, course, courseProgress, draftPrompt, findLesson, lessonIdSchema, lessonSaveSchema, lessonStates,
-  nextLesson, parseDraft, subjectLessons, tutorPrompt, usedSources,
+  assembleCourseExam, chapterProgress, course, COURSE_EXAM_COUNT, courseExamPrompt, courseProgress,
+  courseVideoSchema, draftPrompt, extractYouTubeVideoId, findLesson, lessonIdSchema, lessonSaveSchema,
+  lessonStates, nextLesson, parseCourseExamBlocks, parseDraft, pickCourseExamDistribution,
+  resolveLessonVideo, subjectLessons, tutorPrompt, usedSources,
 } from "./course";
 import { messageSchema } from "./validation";
 
@@ -109,5 +111,94 @@ describe("lesson drafts", () => {
     expect(lessonSaveSchema.safeParse({ ...value, body: " " }).success).toBe(false);
     expect(lessonSaveSchema.safeParse({ ...value, quiz: [{ question: "?", options: ["a", "b"], correct: 2 }] }).success).toBe(false);
     expect(lessonSaveSchema.safeParse({ ...value, lessonId: "calculus.c1.l9" }).success).toBe(false);
+  });
+});
+
+describe("course videos", () => {
+  it("validates safe YouTube URLs, R2 MP4 paths, and falls back to sample videos", () => {
+    expect(extractYouTubeVideoId("https://www.youtube.com/watch?v=WUvTyaaNkzM")).toBe("WUvTyaaNkzM");
+    expect(extractYouTubeVideoId("https://youtu.be/kjBOesZCoqc?t=12")).toBe("kjBOesZCoqc");
+    expect(extractYouTubeVideoId("https://www.youtube.com/embed/fNk_zzaMoSs")).toBe("fNk_zzaMoSs");
+    expect(extractYouTubeVideoId("http://youtube.com/watch?v=WUvTyaaNkzM")).toBeNull();
+    expect(extractYouTubeVideoId("https://evil.example/watch?v=WUvTyaaNkzM")).toBeNull();
+
+    expect(courseVideoSchema.safeParse({
+      provider: "youtube",
+      url: "https://www.youtube.com/watch?v=WUvTyaaNkzM",
+      title: "Giải tích",
+    }).success).toBe(true);
+    expect(courseVideoSchema.safeParse({
+      provider: "r2",
+      storage_path: "course-videos/calculus.c1.l1/318b12a1-0c59-45a3-bd28-5304d98b92e9.mp4",
+    }).success).toBe(true);
+    expect(courseVideoSchema.safeParse({
+      provider: "r2",
+      storage_path: "course-videos/../evil.mp4",
+    }).success).toBe(false);
+
+    expect(resolveLessonVideo("calculus.c1.l1", null)?.isSample).toBe(true);
+    expect(resolveLessonVideo("calculus.c1.l1", {
+      provider: "youtube",
+      url: "https://youtu.be/fNk_zzaMoSs",
+      title: "Custom",
+    })).toEqual({
+      video: { provider: "youtube", url: "https://youtu.be/fNk_zzaMoSs", title: "Custom" },
+      isSample: false,
+    });
+  });
+});
+
+describe("course AI 20-question exam", () => {
+  it("always picks 20 items with easy > medium > hard and only 1-2 hard items", () => {
+    for (const r of [0, 0.34, 0.67, 0.99]) {
+      const dist = pickCourseExamDistribution(() => r);
+      expect(dist.easy + dist.medium + dist.hard).toBe(COURSE_EXAM_COUNT);
+      expect(dist.hard).toBeGreaterThanOrEqual(1);
+      expect(dist.hard).toBeLessThanOrEqual(2);
+      expect(dist.easy).toBeGreaterThan(dist.medium);
+      expect(dist.medium).toBeGreaterThan(dist.hard);
+    }
+    const prompt = courseExamPrompt("calculus.c1.l1", { easy: 12, medium: 6, hard: 2 });
+    expect(prompt).toContain("Soạn 20 câu trắc nghiệm");
+    expect(prompt).toContain("đúng 12 câu Dễ");
+    expect(prompt).toContain("đúng 6 câu Trung bình");
+    expect(prompt).toContain("đúng 2 câu Khó");
+    expect(prompt).toContain("Mức độ: <Dễ|Trung bình|Khó>");
+  });
+
+  it("parses difficulty tags, sanitizes math, deduplicates, and preserves correct answer after shuffling", () => {
+    const buildBlock = (idx: number, diff: string) => [
+      `Câu ${idx}:`,
+      `Mức độ: ${diff}`,
+      `Nội dung: Câu hỏi số ${idx} với $\\frac{x^2}{2}$?`,
+      `A. Đúng ${idx}`,
+      `B. Sai B ${idx}`,
+      `C. Sai C ${idx}`,
+      `D. Sai D ${idx}`,
+      "Đáp án: A",
+      `Giải thích: Giải thích ${idx}.`,
+    ].join("\n");
+
+    const raw = [
+      ...Array.from({ length: 12 }, (_, i) => buildBlock(i + 1, "Dễ")),
+      buildBlock(1, "Dễ"), // duplicate stem should be skipped
+      ...Array.from({ length: 6 }, (_, i) => buildBlock(13 + i, "Trung bình")),
+      ...Array.from({ length: 2 }, (_, i) => buildBlock(19 + i, "Khó")),
+    ].join("\n\n");
+
+    const parsed = parseCourseExamBlocks(raw);
+    expect(parsed).toHaveLength(21);
+
+    const assembled = assembleCourseExam(parsed, { easy: 12, medium: 6, hard: 2 }, () => 0.42);
+    expect(assembled.missing).toEqual({ easy: 0, medium: 0, hard: 0 });
+    expect(assembled.items).toHaveLength(20);
+    for (const item of assembled.items) {
+      expect(item.options[item.correct]).toMatch(/^Đúng \d+$/);
+    }
+    const counts = assembled.items.reduce(
+      (acc, q) => ({ ...acc, [q.difficulty]: acc[q.difficulty] + 1 }),
+      { easy: 0, medium: 0, hard: 0 },
+    );
+    expect(counts).toEqual({ easy: 12, medium: 6, hard: 2 });
   });
 });

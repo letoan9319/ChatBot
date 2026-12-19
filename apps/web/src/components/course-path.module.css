@@ -119,13 +119,70 @@
 .body { padding: clamp(16px, 2.5vw, 28px); overflow-wrap: anywhere; }
 
 .quiz { display: grid; gap: 14px; padding: clamp(16px, 2.5vw, 24px); }
+.quizForm { display: grid; gap: 14px; }
+.quizHeadingRow { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; }
+.quizHeadingRow p { margin: 4px 0 0; }
 .quiz h3 { margin: 0; font-size: 1.1rem; font-weight: 750; }
-.quiz > p { margin: -8px 0 0; }
 .quiz fieldset { display: grid; gap: 8px; margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
 .quiz fieldset[data-result="correct"] { border-color: var(--green-strong-line); }
 .quiz fieldset[data-result="wrong"] { border-color: var(--danger-line); }
-.quiz legend { display: flex; gap: 6px; padding-inline: 4px; font-weight: 700; }
+.quiz legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding-inline: 4px; font-weight: 700; }
 .quiz legend p, .option p { margin: 0; }
+.difficultyBadge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 750;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+.difficultyBadge[data-difficulty="easy"] {
+  border-color: var(--green-line);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+.difficultyBadge[data-difficulty="medium"] {
+  border-color: var(--warning-line, var(--line-strong));
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.difficultyBadge[data-difficulty="hard"] {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+.videoChip {
+  padding: 1px 8px;
+  border: 1px solid var(--info-line);
+  border-radius: 999px;
+  background: var(--info-soft);
+  color: var(--info-ink);
+  font-size: .75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.videoCard {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.videoHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.videoFrameWrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+.videoFrameWrap iframe { width: 100%; height: 100%; border: 0; display: block; }
 .option {
   display: flex;
   align-items: baseline;

@@ -76,6 +76,18 @@
 .option { display: flex; align-items: center; gap: 8px; }
 .option input[type="radio"] { accent-color: var(--primary-edge); }
 .manager .option button { padding: 6px 10px; }
+.videoFields { display: grid; gap: 10px; }
+.videoFields label { display: grid; gap: 4px; font-weight: 650; }
+.videoFrameWrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+.videoFrameWrap iframe { width: 100%; height: 100%; border: 0; display: block; }
 
 @media (max-width: 860px) {
   .layout { grid-template-columns: minmax(0, 1fr); }

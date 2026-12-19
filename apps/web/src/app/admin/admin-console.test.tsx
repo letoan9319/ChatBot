@@ -14,6 +14,7 @@ const overview: AdminOverview = {
     users: 24,
     profiles: 22,
     admins: 2,
+    lecturers: 1,
     content_managers: 3,
     ready_documents: 45,
     published_documents: 12,
@@ -86,6 +87,9 @@ describe("AdminConsole rendering", () => {
     expect(html).toContain("truong_admin");
     expect(html).toContain("minh_cm");
     expect(html).toContain("lan_learner");
+    expect(html).toContain("Quản trị viên");
+    expect(html).toContain("Giảng viên");
+    expect(html).toContain("Cấp giảng viên");
     expect(html).toContain("Thu hồi quản trị");
     expect(html).toContain("Cấp quản trị viên");
     expect(html).toContain("Kiểm duyệt nhóm học");

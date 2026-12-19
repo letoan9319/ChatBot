@@ -40,11 +40,24 @@ describe("StudyToolbar role gating", () => {
     expect(html).not.toContain("Quản lý tài liệu chung");
   });
 
-  it("shows only knowledge management for content managers", () => {
+  it("shows knowledge and course management for lecturers without admin console", () => {
+    const html = renderToolbar(["lecturer"]);
+    expect(html).toContain("Giảng viên");
+    expect(html).toContain("Giảng dạy");
+    expect(html).toContain('href="/admin/knowledge"');
+    expect(html).toContain('href="/admin/course"');
+    expect(html).toContain("Soạn lộ trình học");
+    expect(html).not.toContain('href="/admin"');
+    expect(html).not.toContain("Bảng điều khiển quản trị");
+  });
+
+  it("shows knowledge and course management for content managers without admin console", () => {
     const html = renderToolbar(["content_manager"]);
     expect(html).toContain("Quản lý tài liệu");
     expect(html).toContain('href="/admin/knowledge"');
     expect(html).toContain("Quản lý tài liệu chung");
+    expect(html).toContain('href="/admin/course"');
+    expect(html).toContain("Soạn lộ trình học");
     expect(html).not.toContain('href="/admin"');
     expect(html).not.toContain("Bảng điều khiển quản trị");
   });

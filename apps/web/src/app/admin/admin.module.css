@@ -226,6 +226,11 @@
   background: var(--secondary-soft);
   color: var(--secondary-ink);
 }
+.badge[data-tone="lecturer"] {
+  border-color: var(--info-line);
+  background: var(--info-soft);
+  color: var(--info-ink);
+}
 
 .badge[data-tone="subject"] {
   border-color: var(--info-line);

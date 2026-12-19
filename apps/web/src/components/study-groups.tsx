@@ -67,6 +67,7 @@ type ChatMessage = {
   has_image?: boolean;
   sticker_id?: StickerId | null;
   avatar_id?: AvatarId | null;
+  is_lecturer?: boolean;
   reactions?: GroupReactionSummary[];
   reply_to_id?: string | null;
   reply_to?: ReplyPreview | null;
@@ -82,6 +83,7 @@ type GroupMember = {
   id: string;
   username: string;
   is_owner: boolean;
+  is_lecturer?: boolean;
   avatar_id?: AvatarId | null;
 };
 
@@ -302,6 +304,7 @@ function GroupMembers({ group, userId, initialRoster, onRosterLoaded, onOpenDire
               <li key={member.id}>
                 <PixelAvatar className={styles.memberAvatar} avatar={member.avatar_id} username={member.username} />
                 <strong>{member.username}</strong>
+                {member.is_lecturer && <span className={styles.lecturerTag}>Giảng viên</span>}
                 {member.is_owner && <span className={styles.subjectTag}>Chủ nhóm</span>}
                 {member.id !== userId && (
                   <button
@@ -1889,6 +1892,9 @@ export function StudyGroups({
                                       {message.username || "Bạn học"}
                                     </button>
                                   )}
+                                  {message.is_lecturer && (
+                                    <span className={styles.lecturerTag}>Giảng viên</span>
+                                  )}
                                   <time dateTime={message.created_at} title={messageTime(message.created_at, true)}>
                                     {messageTime(message.created_at)}
                                   </time>
@@ -2165,6 +2171,7 @@ export function StudyGroups({
                     >
                       <PixelAvatar className={styles.memberAvatar} avatar={member.avatar_id} username={member.username} />
                       <span>@{member.username}</span>
+                      {member.is_lecturer && <span className={styles.lecturerTag}>Giảng viên</span>}
                       {member.is_owner && <span className={styles.mentionOwnerTag}>Chủ nhóm</span>}
                     </button>
                   ))}

@@ -3,18 +3,20 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { avatarIds, avatarLabels, type AvatarId } from "@/core/pixel-packs";
 import { DEFAULT_STUDY_PREFERENCES, type StudyPreferences } from "@/core/study-preferences";
+import type { UserPermissions } from "@/core/roles";
 import type { ThemePreference } from "@/core/theme";
 import { SelectField } from "./select-field";
 import { useTheme } from "./theme-provider";
 import { PixelAvatar } from "./pixel-avatar";
 import styles from "./study-settings.module.css";
 
-export function StudySettings({ preferences, onChange, storageAvailable, avatar, username, onAvatarChange }: {
+export function StudySettings({ preferences, onChange, storageAvailable, avatar, username, permissions, onAvatarChange }: {
   preferences: StudyPreferences;
   onChange: (patch: Partial<StudyPreferences>) => void;
   storageAvailable: boolean;
   avatar: AvatarId | null;
   username: string;
+  permissions?: UserPermissions;
   onAvatarChange: (avatar: AvatarId | null) => void;
 }) {
   const { preference, setPreference } = useTheme();
@@ -54,6 +56,17 @@ export function StudySettings({ preferences, onChange, storageAvailable, avatar,
       <div className={styles.inner}>
         <section className={styles.group} aria-labelledby="settings-profile">
           <h2 id="settings-profile">Hồ sơ cá nhân</h2>
+          {permissions && (
+            <div className={styles.identityRow}>
+              <strong>{username}</strong>
+              <span
+                className={styles.roleBadge}
+                data-role={permissions.isAdmin ? "admin" : permissions.isLecturer ? "lecturer" : permissions.canManageKnowledge ? "content_manager" : "user"}
+              >
+                {permissions.roleLabel}
+              </span>
+            </div>
+          )}
           <form onSubmit={saveAvatar}>
             <fieldset className={styles.avatarPicker} disabled={saving}>
               <legend>Ảnh đại diện</legend>

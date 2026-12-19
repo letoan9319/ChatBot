@@ -601,6 +601,17 @@
   color: var(--muted);
   font-weight: 700;
 }
+.lecturerTag {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--info-line);
+  border-radius: var(--radius-pill);
+  background: var(--info-soft);
+  color: var(--info-ink);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
 .mathButton {
   font-size: 12px;

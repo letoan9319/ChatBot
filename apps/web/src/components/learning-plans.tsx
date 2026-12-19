@@ -35,13 +35,14 @@ const selfTabs: { id: SelfStudyTab; label: string }[] = [
   { id: "notes", label: "Ghi chú" },
 ];
 
-export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0, onCardsChanged, initialMode = "guided" }: {
+export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0, onCardsChanged, onQuotaChanged, initialMode = "guided" }: {
   documents: PlanDocument[];
   onAsk: (ids: string[], topic: string, subject: Subject) => void;
   onAskLesson: (subject: Subject, lessonId: string) => void;
   /** Incremented by the workspace to open self study and review every due card. */
   reviewRequest?: number;
   onCardsChanged?: () => void;
+  onQuotaChanged?: () => void;
   initialMode?: PlanInput["mode"];
 }) {
   const [summary, setSummary] = useState<CardSummary | null>(null);
@@ -421,7 +422,7 @@ export function LearningPlans({ documents, onAsk, onAskLesson, reviewRequest = 0
       <button disabled={busy} aria-pressed={mode === "self"} onClick={() => update("self")}>Tự học</button>
     </nav>
     {mode === "guided" && !legacy && <>
-      <CoursePath onAsk={onAskLesson} />
+      <CoursePath onAsk={onAskLesson} onQuotaChanged={onQuotaChanged} />
       {allModePlans.length > 0 && <p className={styles.legacy}>
         <button type="button" onClick={() => setLegacy(true)}>Xem {allModePlans.length} kế hoạch theo tiến trình đã tạo trước đây</button>
       </p>}

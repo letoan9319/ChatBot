@@ -1139,7 +1139,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             <button className={styles.newChatButton} onClick={() => openConversation(null)}>
               <PixelNavigationIcon name="new" className={styles.navigationIcon} /><span>Trò chuyện mới</span>
             </button>
-            {([["overview", "Tổng quan"], ["study", "Học tập"], ["plans", "Kế hoạch"], ["documents", "Kho tài liệu"], ["groups", "Nhóm học"]] as const).map(([key, label]) => (
+            {([["overview", "Tổng quan"], ["study", "Chat với AI"], ["plans", "Kế hoạch"], ["documents", "Kho tài liệu"], ["groups", "Nhóm học"]] as const).map(([key, label]) => (
               <button key={key} aria-current={(view === key || (view === "library" && key === "documents")) ? "page" : undefined}
                 data-destination={key}
                 onClick={() => {
@@ -1306,7 +1306,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
           onPersonalLibrary={() => showLibrary("documents")} onHistory={focusSidebarHistory}
           onPlans={showPlans} onConversation={openConversation} dueCards={dueCards} onReview={reviewDueCards} />}
         {view === "settings" && <StudySettings preferences={preferences} onChange={updatePreferences} storageAvailable={storageAvailable}
-          username={username} avatar={avatar} onAvatarChange={setAvatar} />}
+          username={username} avatar={avatar} permissions={permissions} onAvatarChange={setAvatar} />}
         {view === "groups" && (
           <StudyGroups
             userId={userId}
@@ -1328,6 +1328,7 @@ export function StudyWorkspace({ userId, username, permissions, initialAvatar, i
             }}
             reviewRequest={reviewRequest}
             onCardsChanged={() => setDueReload(value => value + 1)}
+            onQuotaChanged={() => void refreshQuota()}
             onAskLesson={(subject, lessonId) => {
               openConversation(null);
               setSelected([]);

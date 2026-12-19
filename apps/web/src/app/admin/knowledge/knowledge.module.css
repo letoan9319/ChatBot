@@ -116,6 +116,15 @@
   text-underline-offset: 0.18em;
 }
 
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  flex: 0 1 auto;
+}
+
 .change {
   flex: 0 1 auto;
 }
@@ -125,8 +134,13 @@
   cursor: pointer;
 }
 
+.change .dangerSummary {
+  color: var(--danger-ink);
+}
+
 .change[open] {
-  flex-basis: min(50%, 22rem);
+  flex-basis: min(100%, 22rem);
+  width: min(100%, 22rem);
 }
 
 .change form {
@@ -138,14 +152,18 @@
   gap: var(--space-3);
   min-inline-size: 0;
   margin: 0;
-  padding: 0;
-  border: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-alt);
 }
 
 .change p {
   font-size: 0.9rem;
 }
 
+.change input[type="text"],
+.change select,
 .change textarea {
   display: block;
   width: 100%;
@@ -153,8 +171,16 @@
   padding: var(--space-2);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-md);
-  background: var(--surface-alt);
+  background: var(--surface);
   color: var(--text);
+}
+
+.change input[type="text"],
+.change select {
+  min-height: 40px;
+}
+
+.change textarea {
   resize: vertical;
 }
 

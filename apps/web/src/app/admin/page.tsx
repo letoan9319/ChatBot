@@ -15,6 +15,7 @@ const emptyOverview: AdminOverview = {
     users: 0,
     profiles: 0,
     admins: 0,
+    lecturers: 0,
     content_managers: 0,
     ready_documents: 0,
     published_documents: 0,

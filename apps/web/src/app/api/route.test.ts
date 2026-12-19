@@ -643,7 +643,7 @@ describe("API authorization and asynchronous boundaries", () => {
     const lesson = { lessonId: "calculus.c1.l1", body: "Bài giảng ".repeat(3000), quiz: [], sources: [], publish: false };
     expect((await POST(request("course/manage", lesson))).status).toBe(403);
     expect(mocks.rpc).toHaveBeenLastCalledWith("app_save_course_lesson", {
-      p_lesson: lesson.lessonId, p_body: lesson.body, p_quiz: [], p_sources: [], p_publish: false,
+      p_lesson: lesson.lessonId, p_body: lesson.body, p_quiz: [], p_sources: [], p_publish: false, p_video: null,
     });
     mocks.rpc.mockClear();
     expect((await POST(request("course/manage", { ...lesson, publish: true, body: " " }))).status).toBe(400);
@@ -1319,5 +1319,100 @@ describe("API authorization and asynchronous boundaries", () => {
     expect((await PATCH(patchReq({}))).status).toBe(400);
     expect((await PATCH(patchReq({ title: "   " }))).status).toBe(400);
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("supports course AI 20-question exam lifecycle and lecturer-gated MP4 video upload/stream", async () => {
+    process.env.DEPLOY_API_KEY = "deploy-test-key";
+    process.env.R2_ACCOUNT_ID = "acct";
+    process.env.R2_BUCKET = "learnstep-documents";
+    process.env.R2_ACCESS_KEY_ID = "r2-key";
+    process.env.R2_SECRET_ACCESS_KEY = "r2-secret";
+    const originalFetch = globalThis.fetch;
+    try {
+      // Active unsubmitted exam query.
+      mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+      const activeRes = await GET(request("course/lessons/calculus.c1.l1/quiz"));
+      expect(activeRes.status).toBe(200);
+      expect(await activeRes.json()).toBeNull();
+      expect(mocks.rpc).toHaveBeenLastCalledWith("app_get_active_course_quiz", { p_lesson: "calculus.c1.l1" });
+
+      // Generate 20-question exam session through Deploy API.
+      const makeQ = (idx: number, diff: string) =>
+        `Câu ${idx}:\nMức độ: ${diff}\nNội dung: Câu hỏi ${idx}?\nA. Đúng ${idx}\nB. Sai ${idx}b\nC. Sai ${idx}c\nD. Sai ${idx}d\nĐáp án: A\nGiải thích: Vì ${idx}.`;
+      const examText = [
+        ...Array.from({ length: 12 }, (_, i) => makeQ(i + 1, "Dễ")),
+        ...Array.from({ length: 7 }, (_, i) => makeQ(13 + i, "Trung bình")),
+        ...Array.from({ length: 2 }, (_, i) => makeQ(20 + i, "Khó")),
+      ].join("\n\n");
+
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: examText }, finish_reason: "stop" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ) as typeof fetch;
+
+      mocks.rpc
+        .mockResolvedValueOnce({ data: { lesson_body: "Giới hạn hàm số", chunks: [] }, error: null })
+        .mockResolvedValueOnce({ data: { session_id: id, lesson_id: "calculus.c1.l1", created_at: "2026-12-19T17:00:00Z", questions: [] }, error: null });
+
+      const genRes = await POST(request("course/lessons/calculus.c1.l1/quiz", {}));
+      expect(genRes.status).toBe(201);
+      const createCall = mocks.rpc.mock.calls.find(([name]) => name === "app_create_course_quiz_session");
+      expect(createCall).toBeTruthy();
+      expect(createCall?.[1].p_questions).toHaveLength(20);
+
+      // Submit answers for server grading.
+      const answers = Array.from({ length: 20 }, () => 0);
+      mocks.rpc.mockResolvedValueOnce({ data: { session_id: id, score: 85, correct_count: 17, total: 20, passed: true, results: [] }, error: null });
+      const subRes = await POST(request("course/lessons/calculus.c1.l1/quiz/submit", { sessionId: id, answers }));
+      expect(subRes.status).toBe(200);
+      expect(mocks.rpc).toHaveBeenLastCalledWith("app_submit_course_quiz_session", { p_session: id, p_answers: answers });
+      expect((await POST(request("course/lessons/calculus.c1.l1/quiz/submit", { sessionId: id, answers: [0] }))).status).toBe(400);
+
+      // Video upload blocks regular learners and allows content_manager and lecturer.
+      mocks.from.mockReturnValueOnce({
+        select: () => ({ eq: async () => ({ data: [], error: null }) }),
+      });
+      const deniedUpload = await POST(
+        request("course/lessons/calculus.c1.l1/video-upload", { sizeBytes: 1024, contentType: "video/mp4" }),
+      );
+      expect(deniedUpload.status).toBe(403);
+
+      mocks.from.mockReturnValueOnce({
+        select: () => ({ eq: async () => ({ data: [{ role: "content_manager" }], error: null }) }),
+      });
+      mocks.serviceRpc.mockResolvedValueOnce({ error: null });
+      const cmUpload = await POST(
+        request("course/lessons/calculus.c1.l1/video-upload", { sizeBytes: 1024, contentType: "video/mp4" }),
+      );
+      expect(cmUpload.status).toBe(201);
+
+      mocks.from.mockReturnValueOnce({
+        select: () => ({ eq: async () => ({ data: [{ role: "lecturer" }], error: null }) }),
+      });
+      mocks.serviceRpc.mockResolvedValueOnce({ error: null });
+      const lecturerUpload = await POST(
+        request("course/lessons/calculus.c1.l1/video-upload", { sizeBytes: 1024, contentType: "video/mp4" }),
+      );
+      expect(lecturerUpload.status).toBe(201);
+      const uploadedJson = await lecturerUpload.json();
+      expect(uploadedJson.storagePath).toMatch(/^course-videos\/calculus\.c1\.l1\/[0-9a-f-]{36}\.mp4$/);
+      expect(uploadedJson.uploadUrl).toContain("r2.cloudflarestorage.com");
+
+      // Stream redirect for R2 lesson video.
+      mocks.rpc.mockResolvedValueOnce({ data: { storage_path: uploadedJson.storagePath, title: "Demo" }, error: null });
+      mocks.serviceRpc.mockResolvedValueOnce({ error: null });
+      const streamRes = await GET(request("course/lessons/calculus.c1.l1/video"));
+      expect(streamRes.status).toBe(307);
+      expect(streamRes.headers.get("location")).toContain("r2.cloudflarestorage.com");
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete process.env.DEPLOY_API_KEY;
+      delete process.env.R2_ACCOUNT_ID;
+      delete process.env.R2_BUCKET;
+      delete process.env.R2_ACCESS_KEY_ID;
+      delete process.env.R2_SECRET_ACCESS_KEY;
+    }
   });
 });

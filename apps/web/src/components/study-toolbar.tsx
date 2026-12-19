@@ -129,7 +129,7 @@ export function StudyToolbar({ username, avatar, permissions, online, localWorke
           <strong className={styles.menuIdentity}>{username}</strong>
           <span
             className={styles.roleBadge}
-            data-role={permissions.isAdmin ? "admin" : permissions.canManageKnowledge ? "content_manager" : "user"}
+            data-role={permissions.isAdmin ? "admin" : permissions.isLecturer ? "lecturer" : permissions.canManageKnowledge ? "content_manager" : "user"}
           >
             {permissions.roleLabel}
           </span>
@@ -139,10 +139,12 @@ export function StudyToolbar({ username, avatar, permissions, online, localWorke
           onOpenSettings();
           document.getElementById("toolbar-account")?.focus();
         }}><SidebarIcon name="settings" /> Hồ sơ và cài đặt</button>
-        {(permissions.isAdmin || permissions.canManageKnowledge) && (
+        {(permissions.isAdmin || permissions.canManageKnowledge || permissions.canManageCourse) && (
           <>
             <hr className={styles.menuDivider} />
-            <span className={styles.menuSectionLabel}>{permissions.isAdmin ? "Quản trị" : "Kiểm duyệt"}</span>
+            <span className={styles.menuSectionLabel}>
+              {permissions.isAdmin ? "Quản trị" : permissions.isLecturer ? "Giảng dạy" : "Kiểm duyệt"}
+            </span>
             {permissions.isAdmin && (
               <Link className={styles.menuAction} href="/admin" prefetch={false}>
                 Bảng điều khiển quản trị
@@ -153,7 +155,7 @@ export function StudyToolbar({ username, avatar, permissions, online, localWorke
                 Quản lý tài liệu chung
               </Link>
             )}
-            {permissions.isAdmin && (
+            {permissions.canManageCourse && (
               <Link className={styles.menuAction} href="/admin/course" prefetch={false}>
                 Soạn lộ trình học
               </Link>

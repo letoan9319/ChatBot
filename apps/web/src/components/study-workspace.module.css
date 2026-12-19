@@ -362,6 +362,11 @@
   background: var(--secondary-soft);
   color: var(--secondary-ink);
 }
+.roleBadge[data-role="lecturer"] {
+  border-color: var(--info-line);
+  background: var(--info-soft);
+  color: var(--info-ink);
+}
 .menuSectionLabel {
   display: block;
   padding: 4px 10px 2px;

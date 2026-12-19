@@ -25,6 +25,8 @@ describe("study guide entry", () => {
     const studySteps = guideTopics.study.steps.join(" ");
     expect(studySteps).not.toContain("Theo tài liệu");
     expect(studySteps).not.toContain("Chọn Tìm kiếm");
+    expect(guideTopics.study.title).toBe("Chat với AI");
+    expect(studySteps).toContain("Vào Chat với AI.");
     expect(studySteps).toContain("đồ thị");
     expect(studySteps).toContain("ảnh minh họa");
   });

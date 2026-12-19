@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { subjects, type Subject } from "./validation";
+import { hasValidCardMath, sanitizeCardMath } from "./self-study-ai";
+import { subjects, type Subject, uuid } from "./validation";
 
 export type CourseLesson = { id: string; title: string; objectives: string[] };
 export type CourseChapter = { id: string; number: number; title: string; summary: string; lessons: CourseLesson[] };
@@ -199,6 +200,291 @@ export const PASS_SCORE = 70;
 export type QuizItem = { question: string; options: string[]; correct: number; explanation?: string };
 export type LessonSource = { label: string; document_id: string; document_name: string; page: number | null; chunk_id: string | null };
 
+export type CourseVideo =
+  | { provider: "youtube"; url: string; title: string }
+  | { provider: "r2"; storage_path: string; title: string };
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const R2_COURSE_VIDEO_PATH_RE =
+  /^course-videos\/(?:calculus|linear-algebra|physics)\.c[1-9][0-9]?\.l[1-9][0-9]?\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.mp4$/;
+
+/** Extract a safe 11-character YouTube video ID from watch, youtu.be, embed, or shorts HTTPS URLs. */
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+  let candidate: string | null = null;
+  if (host === "youtu.be") {
+    candidate = parsed.pathname.split("/").filter(Boolean)[0] ?? null;
+  } else if (host === "youtube.com") {
+    if (parsed.pathname === "/watch") {
+      candidate = parsed.searchParams.get("v");
+    } else if (parsed.pathname.startsWith("/embed/") || parsed.pathname.startsWith("/shorts/")) {
+      candidate = parsed.pathname.split("/")[2] ?? null;
+    }
+  }
+  return candidate && YOUTUBE_ID_RE.test(candidate) ? candidate : null;
+}
+
+export const courseVideoSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("youtube"),
+    url: z.string().trim().min(1).max(300).refine(
+      url => extractYouTubeVideoId(url) !== null,
+      "Liên kết YouTube không hợp lệ. Dùng định dạng https://www.youtube.com/watch?v=... hoặc https://youtu.be/...",
+    ),
+    title: z.string().trim().max(200).optional(),
+  }).strict(),
+  z.object({
+    provider: z.literal("r2"),
+    storage_path: z.string().trim().max(200).regex(R2_COURSE_VIDEO_PATH_RE, "Đường dẫn video MP4 không hợp lệ."),
+    title: z.string().trim().max(200).optional(),
+  }).strict(),
+]);
+
+/** Curated reference videos shown when a lesson does not have a custom uploaded/linked video yet. */
+export const sampleLessonVideos: Record<string, CourseVideo> = {
+  "calculus.c1.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=WUvTyaaNkzM",
+    title: "Bản chất Giải tích (3Blue1Brown)",
+  },
+  "calculus.c3.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=WUvTyaaNkzM",
+    title: "Bản chất Đạo hàm và Giải tích (3Blue1Brown)",
+  },
+  "linear-algebra.c1.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=kjBOesZCoqc",
+    title: "Tổng quan Đại số tuyến tính (3Blue1Brown)",
+  },
+  "linear-algebra.c4.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=fNk_zzaMoSs",
+    title: "Vectơ và Không gian vectơ (3Blue1Brown)",
+  },
+  "physics.c1.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=ZM8ECpBuQYE",
+    title: "Chuyển động thẳng (CrashCourse Physics)",
+  },
+  "physics.c2.l1": {
+    provider: "youtube",
+    url: "https://www.youtube.com/watch?v=kKKM8Y-u7ds",
+    title: "Các định luật Newton (CrashCourse Physics)",
+  },
+};
+
+export function resolveLessonVideo(
+  lessonId: string,
+  savedVideo?: CourseVideo | null,
+): { video: CourseVideo; isSample: boolean } | null {
+  if (savedVideo) return { video: savedVideo, isSample: false };
+  const sample = sampleLessonVideos[lessonId];
+  return sample ? { video: sample, isSample: true } : null;
+}
+
+export const COURSE_EXAM_COUNT = 20;
+export type CourseQuizDifficulty = "easy" | "medium" | "hard";
+export const courseQuizDifficultyLabels: Record<CourseQuizDifficulty, string> = {
+  easy: "Dễ",
+  medium: "Trung bình",
+  hard: "Khó",
+};
+export type CourseExamDistribution = { easy: number; medium: number; hard: number };
+export type CourseExamItem = {
+  question: string;
+  options: [string, string, string, string];
+  correct: number;
+  difficulty: CourseQuizDifficulty;
+  explanation?: string;
+};
+export type PublicCourseExamQuestion = {
+  question: string;
+  options: string[];
+  difficulty: CourseQuizDifficulty;
+};
+export type CourseExamSession = {
+  session_id: string;
+  lesson_id: string;
+  created_at: string;
+  questions: PublicCourseExamQuestion[];
+};
+
+const EXAM_DISTRIBUTIONS: ReadonlyArray<CourseExamDistribution> = [
+  { easy: 12, medium: 6, hard: 2 },
+  { easy: 11, medium: 7, hard: 2 },
+  { easy: 12, medium: 7, hard: 1 },
+];
+
+/** Always guarantees total 20, hard in 1..2, and easy > medium > hard. */
+export function pickCourseExamDistribution(rng: () => number = Math.random): CourseExamDistribution {
+  const index = Math.min(
+    EXAM_DISTRIBUTIONS.length - 1,
+    Math.max(0, Math.floor(rng() * EXAM_DISTRIBUTIONS.length)),
+  );
+  return { ...EXAM_DISTRIBUTIONS[index] };
+}
+
+export const courseQuizSessionSubmitSchema = z.object({
+  sessionId: uuid,
+  answers: z.array(z.number().int().min(0).max(3)).length(COURSE_EXAM_COUNT),
+}).strict();
+
+export function courseExamPrompt(
+  lessonId: string,
+  dist: CourseExamDistribution,
+  excludeStems: readonly string[] = [],
+  lessonBody = "",
+): string {
+  const found = findLesson(lessonId);
+  if (!found) throw new Error("Bài học không tồn tại.");
+  const { subject, chapter, lesson } = found;
+  const total = dist.easy + dist.medium + dist.hard;
+  const lines = [
+    `Soạn ${total} câu trắc nghiệm tự kiểm tra kiến thức bài "${lesson.title}", chương ${chapter.number} "${chapter.title}", môn ${subjects[subject]}.`,
+    `Mục tiêu cần kiểm tra: ${lesson.objectives.join("; ")}.`,
+    `Phân bổ chính xác mức độ cho ${total} câu: đúng ${dist.easy} câu Dễ (nhận biết khái niệm, công thức), đúng ${dist.medium} câu Trung bình (áp dụng trực tiếp, phân biệt điều kiện), và đúng ${dist.hard} câu Khó (vận dụng tổng hợp, điều kiện biên hoặc bẫy thường gặp).`,
+    "Mỗi câu có đúng 4 phương án A, B, C, D và đúng 1 phương án đúng. Công thức viết bằng $...$ cân bằng, không bọc bằng dấu `, không dùng \\$.",
+    "Không thêm lời mở đầu hoặc kết luận. Chỉ viết đúng mẫu sau cho từng câu:",
+    "Câu 1:\nMức độ: <Dễ|Trung bình|Khó>\nNội dung: <câu hỏi>\nA. <phương án>\nB. <phương án>\nC. <phương án>\nD. <phương án>\nĐáp án: <A|B|C|D>\nGiải thích: <một câu ngắn gọn>",
+  ];
+  const trimmedBody = lessonBody.trim().replace(/\s+/g, " ").slice(0, 1200);
+  if (trimmedBody) {
+    lines.push(`Tóm tắt nội dung bài học để bám sát: ${trimmedBody}`);
+  }
+  if (excludeStems.length > 0) {
+    const blocked = excludeStems.map(stem => stem.replace(/\s+/g, " ").trim().slice(0, 80)).filter(Boolean).slice(0, 20);
+    if (blocked.length > 0) {
+      lines.push(`Không lặp lại các câu hỏi đã có: ${blocked.join("; ")}.`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function normalizeExamDifficulty(raw: string): CourseQuizDifficulty | null {
+  const clean = raw.replace(/\*/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("vi-VN");
+  if (clean === "dễ" || clean === "easy") return "easy";
+  if (clean === "trung bình" || clean === "medium") return "medium";
+  if (clean === "khó" || clean === "hard") return "hard";
+  return null;
+}
+
+/** Parse "Câu N:" blocks with explicit "Mức độ:", 4 options A–D, "Đáp án:", and clean KaTeX. */
+export function parseCourseExamBlocks(rawText: string): CourseExamItem[] {
+  const items: CourseExamItem[] = [];
+  const blocks = rawText.split(/^\s*\**\s*Câu\s+\d+\s*[:.)]\s*\**\s*/im).slice(1);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    let difficulty: CourseQuizDifficulty | null = null;
+    const questionLines: string[] = [];
+    const options: string[] = [];
+    let correct = -1;
+    let explanation = "";
+
+    for (const line of lines) {
+      const diffMatch = line.match(/^(?:[-*•]\s*)?\**(?:Mức\s+độ|Độ\s+khó)\**\s*:\s*(.+)$/i);
+      if (diffMatch) {
+        difficulty = normalizeExamDifficulty(diffMatch[1]);
+        continue;
+      }
+      const promptMatch = line.match(/^(?:[-*•]\s*)?\**(?:Nội\s+dung|Câu\s+hỏi)\**\s*:\s*(.+)$/i);
+      if (promptMatch && options.length === 0) {
+        questionLines.push(promptMatch[1].trim());
+        continue;
+      }
+      const keyMatch = line.match(/^\**Đáp\s+án\**\s*:\s*\**\s*([A-D])(?=$|[^\p{L}\p{N}_])/iu);
+      if (keyMatch) {
+        correct = keyMatch[1].toUpperCase().charCodeAt(0) - 65;
+        continue;
+      }
+      const whyMatch = line.match(/^\**Giải\s+thích\**\s*:\s*(.+)$/i);
+      if (whyMatch) {
+        explanation = whyMatch[1].trim();
+        continue;
+      }
+      const optMatch = line.match(/^\**([A-D])[.)]\**\s+(.+)$/);
+      if (optMatch && options.length === optMatch[1].toUpperCase().charCodeAt(0) - 65) {
+        options.push(optMatch[2].trim());
+        continue;
+      }
+      if (options.length === 0 && correct === -1) {
+        questionLines.push(line);
+      }
+    }
+
+    if (!difficulty || options.length !== 4 || correct < 0 || correct > 3) continue;
+    const question = sanitizeCardMath(questionLines.join(" ").replace(/\s*\[S\d{1,2}\]/g, "").trim());
+    const cleanOptions = options.map(opt => sanitizeCardMath(opt.replace(/\s*\[S\d{1,2}\]/g, "").trim())) as [string, string, string, string];
+    const cleanExplanation = explanation ? sanitizeCardMath(explanation.replace(/\s*\[S\d{1,2}\]/g, "").trim()).slice(0, 1200) : "";
+
+    if (!question || question.length > 800 || !hasValidCardMath(question)) continue;
+    if (cleanOptions.some(opt => !opt || opt.length > 400 || !hasValidCardMath(opt))) continue;
+    if (cleanExplanation && !hasValidCardMath(cleanExplanation)) continue;
+
+    items.push({
+      question,
+      options: cleanOptions,
+      correct,
+      difficulty,
+      ...(cleanExplanation ? { explanation: cleanExplanation } : {}),
+    });
+  }
+  return items;
+}
+
+function shuffleInPlace<T>(array: T[], rng: () => number): T[] {
+  for (let i = array.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = array[i];
+    array[i] = array[j];
+    array[j] = tmp;
+  }
+  return array;
+}
+
+/** Deduplicate candidates by stem, pick exact easy/medium/hard counts, shuffle options & question order. */
+export function assembleCourseExam(
+  candidates: readonly CourseExamItem[],
+  dist: CourseExamDistribution,
+  rng: () => number = Math.random,
+): { items: CourseExamItem[]; missing: CourseExamDistribution } {
+  const seen = new Set<string>();
+  const buckets: Record<CourseQuizDifficulty, CourseExamItem[]> = { easy: [], medium: [], hard: [] };
+  for (const item of candidates) {
+    const key = item.question.toLocaleLowerCase("vi-VN").replace(/[\s.,;:!?]+/g, " ").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    buckets[item.difficulty].push(item);
+  }
+
+  const picked: CourseExamItem[] = [];
+  const missing: CourseExamDistribution = { easy: 0, medium: 0, hard: 0 };
+  for (const level of ["easy", "medium", "hard"] as const) {
+    const need = dist[level];
+    const pool = shuffleInPlace([...buckets[level]], rng);
+    const chosen = pool.slice(0, need);
+    missing[level] = Math.max(0, need - chosen.length);
+    for (const item of chosen) {
+      const tagged = item.options.map((text, idx) => ({ text, isCorrect: idx === item.correct }));
+      shuffleInPlace(tagged, rng);
+      picked.push({
+        ...item,
+        options: tagged.map(entry => entry.text) as [string, string, string, string],
+        correct: tagged.findIndex(entry => entry.isCorrect),
+      });
+    }
+  }
+
+  return { items: shuffleInPlace(picked, rng), missing };
+}
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const quizItemSchema = z.object({
@@ -220,6 +506,7 @@ export const lessonSaveSchema = z.object({
     chunk_id: z.string().regex(uuidPattern).nullable(),
   })).max(20),
   publish: z.boolean(),
+  video: courseVideoSchema.nullable().optional(),
 }).strict().refine(value => !value.publish || value.body.trim().length > 0, "Bài giảng trống không thể công bố.");
 
 export const quizSubmitSchema = z.object({ answers: z.array(z.number().int().min(0).max(4)).min(1).max(10) }).strict();

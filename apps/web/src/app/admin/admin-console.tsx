@@ -35,17 +35,24 @@ function formatAuditAction(action: string): string {
   if (action === "grant_role") return "Cấp vai trò";
   if (action === "revoke_role") return "Thu hồi vai trò";
   if (action === "delete_group") return "Xóa nhóm học";
+  if (action === "update_document") return "Chỉnh sửa tài liệu";
+  if (action === "delete_document") return "Xóa tài liệu";
   return action;
 }
 
 function formatAuditDetail(entry: AdminAuditEntry): string {
   const detail = entry.detail ?? {};
   const role = typeof detail.role === "string" ? detail.role : null;
-  const groupName = typeof detail.group_name === "string"
-    ? detail.group_name
-    : typeof detail.name === "string"
-      ? detail.name
-      : null;
+  const isDocAction = entry.action === "update_document" || entry.action === "delete_document";
+  const documentName = isDocAction && typeof detail.name === "string" ? detail.name : null;
+  const subjectKey = isDocAction && typeof detail.subject === "string" ? detail.subject : null;
+  const groupName = !isDocAction
+    ? typeof detail.group_name === "string"
+      ? detail.group_name
+      : typeof detail.name === "string"
+        ? detail.name
+        : null
+    : null;
   const targetUsername = typeof detail.target_username === "string"
     ? detail.target_username
     : typeof detail.username === "string"
@@ -60,6 +67,10 @@ function formatAuditDetail(entry: AdminAuditEntry): string {
   }
   if (targetUsername) parts.push(`Tài khoản: ${targetUsername}`);
   if (groupName) parts.push(`Nhóm: ${groupName}`);
+  if (documentName) parts.push(`Tài liệu: ${documentName}`);
+  if (subjectKey) {
+    parts.push(`Môn học: ${subjects[subjectKey as keyof typeof subjects] ?? subjectKey}`);
+  }
   if (parts.length === 0 && entry.target_id) {
     parts.push(`Mã đối tượng: ${shortId(entry.target_id)}`);
   }
@@ -140,6 +151,7 @@ export function AdminConsole({
     { label: "Tài khoản", value: overview.counts.users },
     { label: "Hồ sơ học tập", value: overview.counts.profiles },
     { label: "Quản trị viên", value: overview.counts.admins },
+    { label: "Giảng viên", value: overview.counts.lecturers ?? 0 },
     { label: "Quản lý tài liệu", value: overview.counts.content_managers },
     { label: "Tài liệu sẵn sàng", value: overview.counts.ready_documents },
     { label: "Tài liệu kho chung", value: overview.counts.published_documents },
@@ -254,6 +266,7 @@ export function AdminConsole({
             {users.map((item) => {
               const perms = resolveUserPermissions(item.roles);
               const hasAdmin = item.roles.includes("admin");
+              const hasLecturer = item.roles.includes("lecturer");
               const hasContentManager = item.roles.includes("content_manager");
               const displayName = item.username ?? "Chưa đặt username";
               const isSelf = item.user_id === currentUserId;
@@ -269,12 +282,17 @@ export function AdminConsole({
                           {roleLabels.admin}
                         </span>
                       )}
+                      {hasLecturer && (
+                        <span className={styles.badge} data-tone="lecturer">
+                          {roleLabels.lecturer}
+                        </span>
+                      )}
                       {hasContentManager && (
                         <span className={styles.badge} data-tone="content_manager">
                           {roleLabels.content_manager}
                         </span>
                       )}
-                      {!hasAdmin && !hasContentManager && (
+                      {!hasAdmin && !hasLecturer && !hasContentManager && (
                         <span className={styles.badge}>{perms.roleLabel}</span>
                       )}
                     </div>
@@ -285,6 +303,18 @@ export function AdminConsole({
                     </p>
                   </div>
                   <div className={styles.rowActions}>
+                    <form className={styles.inlineForm} action={roleAction}>
+                      <input type="hidden" name="targetUserId" value={item.user_id} />
+                      <input type="hidden" name="role" value="lecturer" />
+                      <input type="hidden" name="grant" value={hasLecturer ? "false" : "true"} />
+                      <button
+                        type="submit"
+                        className="button secondary small"
+                        disabled={rolePending}
+                      >
+                        {hasLecturer ? "Thu hồi giảng viên" : "Cấp giảng viên"}
+                      </button>
+                    </form>
                     <form className={styles.inlineForm} action={roleAction}>
                       <input type="hidden" name="targetUserId" value={item.user_id} />
                       <input type="hidden" name="role" value="content_manager" />

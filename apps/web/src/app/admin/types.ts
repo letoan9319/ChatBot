@@ -4,6 +4,7 @@ export type AdminCounts = {
   users: number;
   profiles: number;
   admins: number;
+  lecturers?: number;
   content_managers: number;
   ready_documents: number;
   published_documents: number;
@@ -11,7 +12,12 @@ export type AdminCounts = {
   active_jobs: number;
 };
 
-export type AdminAuditAction = "grant_role" | "revoke_role" | "delete_group";
+export type AdminAuditAction =
+  | "grant_role"
+  | "revoke_role"
+  | "delete_group"
+  | "update_document"
+  | "delete_document";
 
 export type AdminAuditEntry = {
   id: string;
